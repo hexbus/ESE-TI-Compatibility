@@ -30,15 +30,12 @@ MOTCY  equ  >f026                 * unsigned sprite Y coordinate
 MOTCX  equ  >f028                 * unsigned sprite X coordinate
 MOTRT  equ  >f02a                 * saved native sprite-service return
 CARTCT equ  >f02c                 * discovered cartridge program count
-VGCLOG equ  >f02e                 * next cached logical virtual-GROM address
 CARTTB equ  >f030                 * six-byte records: entry, name address, length
 CARTMX equ  6                     * maximum discovered cartridge programs
 KEYLAST equ >f054                 * shared mode-0 token, then unit-1/unit-2 tokens
 KEYDEF equ  >f060                 * private 4A default; carts reuse TI >83C6
 JOYARM equ  KEYDEF+1              * low byte: observed Tutor controller units
 VDPDLY equ  >f074                 * authentic Pyuuta inter-byte VDP delay counter
-VGCPTR equ  >f076                 * next cached physical parallel-ROM address
-VGCEND equ  >f078                 * logical end of cached 6/8 KiB slot
 TTNRT  equ  >f07a                 * native TTBI frame-only service return
 VDPSAV equ  >60d4                 * TI SAVVDP (>83D4) in mapped GPL scratchpad
 USRIV  equ  >c000                 * persistent module VBlank BLWP vector
@@ -60,6 +57,8 @@ R0LSB  equ  WRKSP+1
 R1LSB  equ  WRKSP+3
 R2LSB  equ  WRKSP+5
 R3LSB  equ  WRKSP+7
+R4LSB  equ  WRKSP+9
+R5LSB  equ  WRKSP+11
 R6LSB  equ  WRKSP+13
 R7LSB  equ  WRKSP+15
 R8LSB  equ  WRKSP+17
@@ -157,7 +156,6 @@ KEYIDX srl  r0,8
 START  limi 0
        lwpi WRKSP
        clr  @GPLFLG
-       seto @VGCLOG                 * invalidate sequential virtual-GROM cache
        clr  @VDPDLY
        bl   @PSGMUT
        bl   @VDPINI
@@ -360,45 +358,23 @@ VGSET  mov  r0,@VGADDR
        clr  @VGSTAT
        rt
 
+* VGMAP holds (CPU address - logical address) for each 2 KiB block of GROM
+* space. Every read is mapped afresh, so a seek can never leave a stale pointer.
+* A zero entry has no ROM behind it and takes the checked path below.
 VGREAD mov  @VGADDR,r1
-VGRMAP
-       ci   r1,>1800
-       jhe  VGRCHK
-       mov  r1,r2                   * authentic console GROM 0 logical slot
-       ai   r2,CONG0
-       li   r3,>1800
-       jmp  VGRSET
+       mov  r1,r2
+       srl  r2,10
+       andi r2,>003e
+       mov  @VGMAP(r2),r2
+       jeq  VGRCHK
+       a    r1,r2
+       clr  r0                      * canonical GPL byte in high half
+       movb *r2,r0
+       inc  @VGADDR
+       rt
 VGRCHK ci   r1,>6000
        jl   VGRBAD
-       ci   r1,>e000
-       jhe  VGRZER                 * absent cartridge GROM 7: open bus
-       mov  r1,r3
-       andi r3,>e000
-       ai   r3,>1800                * end of this packed 6 KiB GROM slot
-       mov  r1,r2
-       ai   r2,>a000               * logical address minus >6000
-       mov  r2,r0
-       andi r0,>1fff
-       ci   r0,>1800               * physical GROM has no final 2 KiB here
-       jhe  VGRZER                 * no selected device drives the data bus
-       mov  r2,r0
-       srl  r0,13                  * logical 8 KiB slot number, 0..3
-       sla  r0,11                  * remove each slot's absent 2 KiB tail
-       s    r0,r2                   * packed physical offset = logical - tails
-       ci   r2,>2000
-       jl   VGRLOW
-       ai   r2,>6000               * packed >2000 maps to CPU >8000
-       jmp  VGRSET
-VGRLOW ai   r2,>4000
-VGRSET mov  r1,@VGCLOG
-       mov  r2,@VGCPTR
-       mov  r3,@VGCEND
-VGRGET clr  r0                     * canonical GPL byte in high half
-       movb *r2+,r0
-       inc  @VGADDR
-       inc  @VGCLOG
-       mov  r2,@VGCPTR
-       rt
+* open bus: a slot's absent final 2 KiB, or absent cartridge GROM 7
 VGRZER clr  r0                     * MAME/TI tri-state bus default is zero
        inc  @VGADDR
        rt
@@ -407,6 +383,11 @@ VGRBAD mov  @GPLFLG,r0              * execution faults here; menu scan reports i
        b    @GPLMAP
 VGRBSC seto @VGSTAT
        rt
+
+VGMAP  data CONG0,CONG0,CONG0,0,0,0,0,0
+       data 0,0,0,0,>e000,>e000,>e000,0
+       data >d800,>f800,>f800,0,>f000,>f000,>f000,0
+       data >e800,>e800,>e800,0,0,0,0,0
 
 * Discover standard TI cartridge program records.  This is the native analogue
 * of the console SGROM title-table builder: inspect each virtual GROM header,
@@ -544,192 +525,44 @@ GPLKCL clr  *r1+
 GPLLOP bl   @GPLTCK                 * native VBlank/TIME/sound service
        bl   @VGREAD
        mov  r0,@GPLCOD
-       ci   r0,>0000                * RTN
-       jne  GPLNRT
-       b    @GPLRTN
-GPLNRT
-       ci   r0,>0100                * RTNC preserves the GPL condition bit
-       jne  GPLNRD
-       b    @GPLRTC
-GPLNRD
-       ci   r0,>0200                * RAND immediate modulus
-       jne  GPLNRD2
-       b    @GPLRND
-GPLNRD2 ci  r0,>0300                * SCAN keyboard
-       jne  GPLNFM
-       b    @GPLSCN
-GPLNFM
-       ci   r0,>0800                * FORMAT mini-interpreter
-       jne  GPLNFM2
-       b    @GPLFOR
-GPLNFM2
-       ci   r0,>0f00                * XML console-ROM service
-       jne  GPLNXML
-       b    @GPLXML
-GPLNXML
-       ci   r0,>0900                * H/GT/CARRY/OVF test STATUS bits 7/6/4/3
-       jl   GPLNGT
-       ci   r0,>0d00
-       jh   GPLNGT
-       ci   r0,>0b00                * >0B is ENTRY, not a status test
-       jeq  GPLNGT
-GPLTSG
-       b    @GPLTST
-GPLNGT
-* Dispatch the common animation opcodes before the colder console services.
-* Wumpus's title loop is dominated by BR, INC/DEC, ADD, SRC, and ST; the old
-* linear chain made each one pass dozens of unrelated comparisons.
-       mov  r0,r1                   * BR/BS families >40..>7f
-       andi r1,>e000
-       ci   r1,>4000
-       jne  GPLHBS
-       b    @GPLBR
-GPLHBS ci   r1,>6000
-       jne  GPLHUN
-       b    @GPLBR
-GPLHUN mov  r0,r1                   * unary >80..>87 and >90..>97
-       ci   r0,>9000                * common direct-byte INC
-       jeq  GPLHUF
-       ci   r0,>9200                * common direct-byte DEC
-       jne  GPLHUG
-GPLHUF b    @GPLUFD
-GPLHUG
-       andi r1,>f800
-       ci   r1,>8000
-       jne  GPLHIN
-       b    @GPLUNA
-GPLHIN ci   r1,>9000
-       jne  GPLHA0
-       b    @GPLUNA
-GPLHA0 mov  r0,r1                   * ADD/DADD/SUB/DSUB family >A0..>A7
-       andi r1,>f800
-       ci   r1,>a000
-       jne  GPLHSR
+* One indexed jump replaces the linear opcode chain. The table was generated
+* by running that chain for all 256 opcodes, so every target is unchanged.
        mov  r0,r1
-       andi r1,>0100                * odd opcode is the word form
-       jne  GPLHAW
-       ci   r0,>a000                * retain hot short-direct ADD fast path
-       jeq  GPLHAF
-       b    @GPLARI
-GPLHAF b    @GPLAFD
-GPLHAW mov  r0,r1
-       andi r1,>0200                * immediate source for A3/A7
-       jne  GPLHAWI
-       b    @GPLDAV
-GPLHAWI b   @GPLDAI
-GPLHSR ci   r0,>ea00                * common SRC immediate-count byte
-       jne  GPLHSV
-       b    @GPLSFD
-GPLHSV ci   r0,>e800                * SRC variable-count byte
-       jeq  GPLHSG
-       ci   r0,>de00                * SRA immediate-count byte
-       jeq  GPLHSG
-       mov  r0,r1                   * SRC/DSRC and SLL/SRL immediate families
-       andi r1,>fe00
-       ci   r1,>ea00
-       jeq  GPLHSG
-       ci   r1,>e200
-       jeq  GPLHSG
-       ci   r1,>e600
-       jeq  GPLHSG
-       ci   r0,>df00                * DSRA immediate word
-       jne  GPLHST
-GPLHSG b    @GPLSRI
-GPLHST ci   r0,>bc00                * common ST variable/immediate byte
-       jne  GPLHSI
-       b    @GPLSVFD
-GPLHSI ci   r0,>be00
-       jne  GPLHCOLD
-       b    @GPLST
-GPLHCOLD
-       ci   r0,>0500                * B absolute GPL address
-       jne  GPLNBL
-       b    @GPLBLA
-GPLNBL
-       ci   r0,>0600                * CALL absolute GPL address
-       jne  GPLNCA
-       b    @GPLCAL
-GPLNCA
-       ci   r0,>0400                * BACK: set VDP backdrop register
-       jne  GPLNBK
-       b    @GPLBAK
-GPLNBK
-       ci   r0,>0700                * ALL: fill 32x24 name table
-       jne  GPLNAL
-       b    @GPLALL
-GPLNAL
-       mov  r0,r1                   * MOVE family >20..>3f
-       andi r1,>e000
-       ci   r1,>2000
-       jne  GPLNMV
-       b    @GPLMOV
-GPLNMV
-       ci   r0,>8800                * FETCH caller-inline byte
-       jne  GPLNFT
-       b    @GPLFET
-GPLNFT ci   r0,>8900                * DFETCH caller-inline word
-       jne  GPLNCS
-       b    @GPLFET
-GPLNCS ci   r0,>8a00                * CASE byte
-       jne  GPLNCD
-       b    @GPLCAS
-GPLNCD ci   r0,>8b00                * DCASE word
-       jne  GPLNIZ
-       b    @GPLCAS
-GPLNIZ
-       ci   r0,>8c00                * PUSH byte
-       jne  GPLNIZP
-       b    @GPLPUS
-GPLNIZP
-       ci   r0,>8e00                * CZ byte
-       jne  GPLNIZ2
-       b    @GPLIFZ
-GPLNIZ2
-       ci   r0,>8f00                * DCZ word
-       jne  GPLNCL
-       b    @GPLIFZ
-GPLNCL
-       mov  r0,r1                   * comparison families C4..DB
-       andi r1,>fc00
-       ci   r1,>c400
-       jl   GPLNEQ
-       ci   r1,>d800
-       jh   GPLNEQ
-       b    @GPLEQU
-GPLNEQ
-       mov  r0,r1                   * MUL/DMUL, variable/immediate family
-       andi r1,>fc00
-       ci   r1,>a800
-       jne  GPLNMU
-       b    @GPLMUL
-GPLNMU
-       ci   r0,>ae00                * DIV immediate byte
-       jne  GPLNDIV
-       b    @GPLDIV
-GPLNDIV ci  r0,>af00                * DDIV immediate word
-       jne  GPLNDS
-       b    @GPLDDI
-GPLNDS
-       ci   r0,>bf00                * DST immediate word
-       jne  GPLNDI
-       b    @GPLDI
-GPLNDI ci   r0,>bd00                * DST variable word
-       jne  GPLNDV
-       b    @GPLDV
-GPLNDV ci   r0,>b000                * byte AND/OR/XOR, variable/immediate
-       jl   GPLNOR
-       ci   r0,>ba00
-       jh   GPLNOR
-       b    @GPLLOG
-GPLNOR ci   r0,>c000                * EX variable byte
-       jne  GPLNEX
-       b    @GPLLOG                 * share the two-operand byte reader
-GPLNEX ci   r0,>f600                * I/O immediate service selector
-       jne  GPLNIO
-       b    @GPLIO
-GPLNIO
-       ori  r0,>8000
-       b    @FAULT
+       srl  r1,7                    * opcode number, as a word index
+       mov  @GPLDSP(r1),r1
+       b    *r1
+GPLDSP data GPLRTN,GPLRTC,GPLRND,GPLSCN,GPLBAK,GPLBLA,GPLCAL,GPLALL
+       data GPLFOR,GPLTST,GPLTST,FAULT,GPLTST,GPLTST,FAULT,GPLXML
+       data FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,FAULT
+       data FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,FAULT
+       data GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV
+       data GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV
+       data GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV
+       data GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV,GPLMOV
+       data GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR
+       data GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR
+       data GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR
+       data GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR
+       data GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR
+       data GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR
+       data GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR
+       data GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR,GPLBR
+       data GPLUNA,GPLUNA,GPLUNA,GPLUNA,GPLUNA,GPLUNA,GPLUNA,GPLUNA
+       data GPLFET,GPLFET,GPLCAS,GPLCAS,GPLPUS,FAULT,GPLIFZ,GPLIFZ
+       data GPLUFD,GPLUNA,GPLUFD,GPLUNA,GPLUNA,GPLUNA,GPLUNA,GPLUNA
+       data FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,FAULT
+       data GPLAFD,GPLDAV,GPLARI,GPLDAI,GPLARI,GPLDAV,GPLARI,GPLDAI
+       data GPLMUL,GPLMUL,GPLMUL,GPLMUL,FAULT,FAULT,GPLDIV,GPLDDI
+       data GPLLOG,GPLLOG,GPLLOG,GPLLOG,GPLLOG,GPLLOG,GPLLOG,GPLLOG
+       data GPLLOG,GPLLOG,GPLLOG,FAULT,GPLSVFD,GPLDV,GPLST,GPLDI
+       data GPLLOG,FAULT,FAULT,FAULT,GPLEQU,GPLEQU,GPLEQU,GPLEQU
+       data GPLEQU,GPLEQU,GPLEQU,GPLEQU,GPLEQU,GPLEQU,GPLEQU,GPLEQU
+       data GPLEQU,GPLEQU,GPLEQU,GPLEQU,GPLEQU,GPLEQU,GPLEQU,GPLEQU
+       data GPLEQU,GPLEQU,GPLEQU,GPLEQU,FAULT,FAULT,GPLSRI,GPLSRI
+       data FAULT,FAULT,GPLSRI,GPLSRI,FAULT,FAULT,GPLSRI,GPLSRI
+       data GPLSRI,FAULT,GPLSFD,GPLSRI,FAULT,FAULT,FAULT,FAULT
+       data FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,GPLIO,FAULT
+       data FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,FAULT,FAULT
 GPLMAP li   r0,>7e00
        b    @UNSUP
 
@@ -1957,7 +1790,9 @@ GPLMGI srl  r0,8
 GPLMGK
        mov  r0,r3
        ai   r3,>6000
-       a    *r3,r5
+       movb *r3+,r0                 * index word may be at an odd address
+       movb *r3,@R0LSB
+       a    r0,r5
 GPLMG0 mov  @VGADDR,@GPLPC
        mov  r5,@VGADDR
        li   r7,2                    * source type 2 = virtual GROM
@@ -2061,7 +1896,9 @@ GPLVAN
        srl  r0,8
        mov  r0,r3
        ai   r3,>6000
-       a    *r3,r5
+       movb *r3+,r0                 * index word may be at an odd address
+       movb *r3,@R0LSB
+       a    r0,r5
 GPLVNB mov  r8,r1
        andi r1,>2000                * A/B/E/F address VDP; others address CPU
        jeq  GPLVNC
@@ -2073,7 +1910,8 @@ GPLVNB mov  r8,r1
        jhe  GPLVAF
        mov  r5,r3
        ai   r3,>6000
-       mov  *r3,r5
+       movb *r3+,r5                 * pointer word may be at an odd address
+       movb *r3,@R5LSB
 GPLVAR
        b    *r10
 GPLVNC clr  r7                      * 8/9/C/D address CPU scratchpad space
@@ -2270,7 +2108,8 @@ GPLIZE
        b    @GPLLOP
 GPLIZW ci   r7,1
        jeq  GPLIZWV
-       mov  *r5,r4
+       movb *r5+,r4                 * TI reads the word as two bytes
+       movb *r5,@R4LSB
        jmp  GPLIZWS
 GPLIZWV mov  r5,r0
        bl   @SETAR
@@ -2666,11 +2505,7 @@ GPLAFD bl   @VGREAD                 * destination operand
        movb r8,*r6
        b    @GPLLOP
 GPLAF2 dec  @VGADDR                 * restore source, then destination
-       dec  @VGCLOG
-       dec  @VGCPTR
 GPLAF1 dec  @VGADDR
-       dec  @VGCLOG
-       dec  @VGCPTR
        jmp  GPLARI
 
 GPLARI bl   @GPLVAD                 * ADD/SUB immediate byte, CPU or VDP
@@ -2753,8 +2588,6 @@ GPLSFS mov  r8,r8
        movb r8,*r6
        b    @GPLLOP
 GPLSFF dec  @VGADDR
-       dec  @VGCLOG
-       dec  @VGCPTR
        jmp  GPLSRI
 
 GPLSRI bl   @GPLVAD                 * SRC/DSRC immediate, CPU or VDP
@@ -2823,7 +2656,8 @@ GPLSLB mov  r4,r0
        jmp  GPLSRS
 GPLSRDW mov @GPLMDT,r1
        jne  GPLSRWV
-       mov  *r6,r8
+       movb *r6,r8                  * TI reads the word as two bytes
+       movb @1(r6),@R8LSB
        jmp  GPLSRWC
 GPLSRWV mov r6,r0
        bl   @SETAR
@@ -3062,8 +2896,6 @@ GPLUFS stst r1
        movb r4,*r8
        b    @GPLLOP
 GPLUFR dec  @VGADDR                 * restore the operand for GPLVAD
-       dec  @VGCLOG
-       dec  @VGCPTR
        b    @GPLUNA
 * AND/OR/XOR byte or word, variable or immediate, with CPU or VDP operands.
 * The first encoded operand is the destination retained by the original TI
@@ -3191,11 +3023,7 @@ GPLSVFD bl  @VGREAD                 * destination operand
        movb r8,*r6
        b    @GPLLOP
 GPLSVF2 dec @VGADDR
-       dec  @VGCLOG
-       dec  @VGCPTR
 GPLSVF1 dec @VGADDR
-       dec  @VGCLOG
-       dec  @VGCPTR
        jmp  GPLSTV
 
 GPLSTV bl   @GPLVAD                 * ST variable byte, CPU/VDP source and dest

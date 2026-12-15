@@ -100,22 +100,16 @@ game engine. It now runs on a physical Tutor at TI speed.
 
 ## What has been demonstrated
 
-On a physical Tutor with the current ESE image:
+These run well on a physical Tutor with the current ESE image:
 
-- **PHM3112 Parsec**, through the first set of levels and half of the second.
+- **PHM3112 Parsec**, played through the first set of levels and half of the
+  second with the previous ESE;
+- **PHM3001 Demonstration**;
+- **PHM3023 Hunt the Wumpus**;
+- **PHM3032 Blasto**;
+- **PHM3052 Tombstone City**, from its rebuilt mixed GPL/native image.
 
-On a physical Tutor with the earlier RC6 image, and in emulation with the
-current one:
-
-- **PHM3001 Demonstration** through its full loop and menu paths, with some
-  timing differences still being studied;
-- **PHM3023 Hunt the Wumpus** with working gameplay and joystick, although
-  repeat remains sensitive;
-- **PHM3032 Blasto** with working gameplay, joystick, and fire;
-- **PHM3052 Tombstone City** as an experimental mixed GPL/native module. The
-  current ESE needs its rebuilt image.
-
-PHM3031 The Attack remains a diagnostic case and is not qualified. Broader
+PHM3031 The Attack has not yet been tried on hardware with this image. Broader
 automated testing has found many more pure-GROM modules that boot, but a
 bounded smoke test is not being presented as full gameplay qualification.
 

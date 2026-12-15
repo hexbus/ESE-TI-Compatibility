@@ -30,6 +30,7 @@ ESE Game Adapter                     Tanam ROM/RAM cartridge
 - [Hardware and memory map](docs/HARDWARE-AND-MEMORY.md)
 - [Converting and running GROM modules](docs/USING-GROM-MODULES.md)
 - [Current compatibility status and limits](docs/STATUS.md)
+- [Running it in MAME or Tutti](docs/EMULATORS.md)
 - [Lessons learned](docs/LESSONS-LEARNED.md)
 
 ## Current hardware arrangement
@@ -45,10 +46,9 @@ not combine an experimental native-module image with an older ESE core.
 ## Demonstrated modules
 
 The current matched set is dated 2026-12-15. PHM3112 Parsec, without speech,
-has been played on a physical Tutor with it, at TI speed. PHM3001
-Demonstration, PHM3023 Hunt the Wumpus, PHM3032 Blasto, PHM3052 Tombstone City,
-and PHM3031 The Attack run with the same ESE image in emulation. Their physical
-results come from the earlier RC6 image. See
+PHM3001 Demonstration, PHM3023 Hunt the Wumpus, PHM3032 Blasto, and PHM3052
+Tombstone City all run well on a physical Tutor with it. PHM3031 The Attack
+runs in emulation but has not yet been tried on hardware with this image. See
 [current status](docs/STATUS.md) for details and limits.
 
 ## Repository scope
@@ -78,7 +78,7 @@ built image.
 ```
 
 The result is `build\ese-core-16k.bin`, SHA-256
-`55c10918c9b9ffe2b415610ebf8b094702e236742627519bfacf0a6e977220cb`. These are
+`5144235aabf2c45f8a266be5d1d239f8fa51c6d7759ef89a044b00dda7181f0a`. These are
 the first 16 KiB of the tested W27C512 image. The next 16 KiB are blank (`>FF`),
 and the last 32 KiB hold the original Japanese BIOS, which is not supplied here.
 

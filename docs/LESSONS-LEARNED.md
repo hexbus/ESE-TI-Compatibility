@@ -187,6 +187,22 @@ Physical joystick input for this module is still unresolved.
 - **Lesson:** time every delay loop against a stock machine. "It plays well" does
   not show that the speed is right.
 
+### A GPL interpreter at half speed
+
+- **Cause:** the interpreter found each GPL instruction by a long list of
+  compares, and worked out each GROM address from scratch.
+- **Fix:** both now use lookup tables. Blasto's clock went from 107 frames per
+  tick to 63; a TI takes 61.
+- **Lesson:** measure where the interpreter spends its time before changing a
+  game. One fix in the core sped up every GPL cartridge.
+
+### A freeze at an odd address
+
+- **Cause:** the TI reads GPL word operands a byte at a time, so odd addresses
+  work. Five native word reads in the port did not allow for that, and The
+  Attack could freeze after about a minute.
+- **Lesson:** never assume that GPL data is word-aligned.
+
 ### An older cartridge that stopped at the menu
 
 - **Cause:** a core service moved and changed its calling method, but the
@@ -211,6 +227,4 @@ Physical joystick input for this module is still unresolved.
   not been reproduced, has not recurred in the current build, and has no known
   cause.
 - Parsec is untested past the middle of its second set of levels.
-- Modules other than Parsec and Tombstone City have not yet been retested on a
-  Tutor with the current core.
-- Blasto and The Attack run at roughly half TI speed in the emulator.
+- The Attack has not yet been tried on a Tutor with the current core.

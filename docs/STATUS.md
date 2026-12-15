@@ -8,32 +8,32 @@
 The current matched set is dated 2026-12-15 and replaces RC6. It is a useful
 engineering baseline, not a production-qualified release.
 
-- ESE W27C512 SHA-256: `02C9AF16DD55337511884436A0174E79273AF8E3CAD813E2DE61B85871430B04`
+- ESE W27C512 SHA-256: `B2817F33311BFB714BCCF142A0C93DD2B0C533D60C781A6C7966D8AF8AC6DE73`
 
 | Module | With the current ESE | Physical status |
 | --- | --- | --- |
-| PHM3112 Parsec (no speech) | Emulator and physical Tutor | Full first set of levels and half of the second played at TI speed; later levels untested |
-| PHM3001 Demonstration | Emulator | Full loop and menu paths worked with RC6; timing differences from a TI-99/4A remain under study |
-| PHM3023 Hunt the Wumpus | Emulator | Gameplay and joystick worked with RC6; a short input could advance twice |
-| PHM3032 Blasto | Emulator | Gameplay, joystick, and fire worked well with RC6 |
-| PHM3052 Tombstone City | Emulator and physical Tutor, rebuilt image only | Runs at TI speed |
-| PHM3031 The Attack | Emulator | Ignored the Player 1 joystick with RC6; not retested, not qualified |
+| PHM3112 Parsec (no speech) | Emulator and physical Tutor | Runs well. Full first set of levels and half of the second were played with the previous ESE; later levels untested |
+| PHM3001 Demonstration | Emulator and physical Tutor | Runs well |
+| PHM3023 Hunt the Wumpus | Emulator and physical Tutor | Runs well; with RC6 a short input could advance twice |
+| PHM3032 Blasto | Emulator and physical Tutor | Runs well |
+| PHM3052 Tombstone City | Emulator and physical Tutor, rebuilt image only | Runs well |
+| PHM3031 The Attack | Emulator | Not yet tried on hardware with this ESE; ignored the Player 1 joystick with RC6 |
 
 ### Speed compared with a TI-99/4A
 
-Only Parsec and Tombstone City have been confirmed on hardware. The rest are
-emulator measurements with one memory wait state.
+Parsec and Tombstone City were confirmed at TI speed on a physical Tutor with
+the previous ESE. The figures below are emulator measurements with one memory
+wait state.
 
-| Module | Speed |
-| --- | --- |
-| PHM3112 Parsec | Matches |
-| PHM3052 Tombstone City | Matches |
-| PHM3023 Hunt the Wumpus | Moves match; the maze takes up to twice as long to appear |
-| PHM3001 Demonstration | About 8% slow overall; the opening takes about 60% longer |
-| PHM3032 Blasto | About 57% of TI speed |
-| PHM3031 The Attack | About half TI speed |
+| Measurement | TI-99/4A | Previous ESE | Current ESE |
+| --- | --- | --- | --- |
+| Blasto, frames per game-clock tick | 61 | 107 | 63 |
+| The Attack, frame when the board is filled | 1445 | about 2350-2669 | about 1609 |
+| Hunt the Wumpus, frames until the maze appears | 58 | 111 | 56 |
+| Demonstration, 7494-frame stretch | 7494 | 8110 | 7685 |
+| Parsec, frames per pass | 7.47 | 7.44 | 7.34 |
 
-The slow modules run entirely in GPL, so the interpreter sets their speed.
+The gain comes from finding GPL instructions and GROM addresses through tables.
 
 ### Compatibility with RC6 images
 
