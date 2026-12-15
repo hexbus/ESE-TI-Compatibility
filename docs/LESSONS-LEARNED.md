@@ -177,6 +177,16 @@ Physical joystick input for this module is still unresolved.
   The port serviced sound only once, after each loop had finished.
 - **Lesson:** split long waits and service the frame between the pieces.
 
+### A game that ran at twice TI speed
+
+- **Cause:** the game paces itself with counting loops. The Tutor's processor
+  finishes them in about half the time.
+- **Fix:** the delay routine now waits as long as it does on a TI and services
+  the frame about every two milliseconds. This also replaced the split delays
+  described above.
+- **Lesson:** time every delay loop against a stock machine. "It plays well" does
+  not show that the speed is right.
+
 ### An older cartridge that stopped at the menu
 
 - **Cause:** a core service moved and changed its calling method, but the
@@ -201,4 +211,6 @@ Physical joystick input for this module is still unresolved.
   not been reproduced, has not recurred in the current build, and has no known
   cause.
 - Parsec is untested past the middle of its second set of levels.
-- The other modules have not yet been retested on a Tutor with the current core.
+- Modules other than Parsec and Tombstone City have not yet been retested on a
+  Tutor with the current core.
+- Blasto and The Attack run at roughly half TI speed in the emulator.

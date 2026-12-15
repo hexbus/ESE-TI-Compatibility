@@ -16,8 +16,24 @@ engineering baseline, not a production-qualified release.
 | PHM3001 Demonstration | Emulator | Full loop and menu paths worked with RC6; timing differences from a TI-99/4A remain under study |
 | PHM3023 Hunt the Wumpus | Emulator | Gameplay and joystick worked with RC6; a short input could advance twice |
 | PHM3032 Blasto | Emulator | Gameplay, joystick, and fire worked well with RC6 |
-| PHM3052 Tombstone City | Emulator, rebuilt image only | Gameplay worked with the RC6 pair; the rebuilt pair is not yet tested |
+| PHM3052 Tombstone City | Emulator and physical Tutor, rebuilt image only | Runs at TI speed |
 | PHM3031 The Attack | Emulator | Ignored the Player 1 joystick with RC6; not retested, not qualified |
+
+### Speed compared with a TI-99/4A
+
+Only Parsec and Tombstone City have been confirmed on hardware. The rest are
+emulator measurements with one memory wait state.
+
+| Module | Speed |
+| --- | --- |
+| PHM3112 Parsec | Matches |
+| PHM3052 Tombstone City | Matches |
+| PHM3023 Hunt the Wumpus | Moves match; the maze takes up to twice as long to appear |
+| PHM3001 Demonstration | About 8% slow overall; the opening takes about 60% longer |
+| PHM3032 Blasto | About 57% of TI speed |
+| PHM3031 The Attack | About half TI speed |
+
+The slow modules run entirely in GPL, so the interpreter sets their speed.
 
 ### Compatibility with RC6 images
 
