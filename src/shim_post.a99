@@ -1,0 +1,3849 @@
+* SPDX-FileCopyrightText: 2026 hexbus
+* SPDX-License-Identifier: Apache-2.0
+* Excludes the routines that follow the TI console ROM; see LICENSE.md.
+* PHM3001 Pyuuta compatibility shim - native stage-1 POST
+* Emulator proof image only.  This is not an EPROM programming image.
+
+VDPDAT equ  >e000
+VDPCTL equ  >e002
+SNDOUT equ  >e200
+WRKSP  equ  >f0a0
+VGADDR equ  >f000
+VGSTAT equ  >f002
+GPLFLG equ  >f006
+GPLSP  equ  >f008
+GPLCOD equ  >f00a
+GPLPC  equ  >f00c
+GPLMDT equ  >f00e
+GPLFAD equ  >f010                 * FORMAT name-table cursor
+GPLFBI equ  >f012                 * FORMAT character bias (high byte)
+GPLFCH equ  >f014                 * FORMAT repeat character (high byte)
+GPLFENP equ >f016                 * SUBSTK value on entry to FORMAT
+TICKRT equ  >f018                 * saved native frame-service return
+TICKVG equ  >f01a                 * virtual-GROM PC saved during sound service
+TICKPD equ  >f01c                 * deferred VBlank tick flag (high byte)
+MOTSY  equ  >f01e                 * signed Y speed
+MOTSX  equ  >f020                 * signed X speed
+MOTAY  equ  >f022                 * signed Y fractional accumulator
+MOTAXV equ  >f024                 * signed X fractional accumulator
+MOTCY  equ  >f026                 * unsigned sprite Y coordinate
+MOTCX  equ  >f028                 * unsigned sprite X coordinate
+MOTRT  equ  >f02a                 * saved native sprite-service return
+CARTCT equ  >f02c                 * discovered cartridge program count
+VGCLOG equ  >f02e                 * next cached logical virtual-GROM address
+CARTTB equ  >f030                 * six-byte records: entry, name address, length
+CARTMX equ  6                     * maximum discovered cartridge programs
+KEYLAST equ >f054                 * shared mode-0 token, then unit-1/unit-2 tokens
+KEYDEF equ  >f060                 * private 4A default; carts reuse TI >83C6
+JOYARM equ  KEYDEF+1              * low byte: observed Tutor controller units
+VDPDLY equ  >f074                 * authentic Pyuuta inter-byte VDP delay counter
+VGCPTR equ  >f076                 * next cached physical parallel-ROM address
+VGCEND equ  >f078                 * logical end of cached 6/8 KiB slot
+TTNRT  equ  >f07a                 * native TTBI frame-only service return
+VDPSAV equ  >60d4                 * TI SAVVDP (>83D4) in mapped GPL scratchpad
+USRIV  equ  >c000                 * persistent module VBlank BLWP vector
+
+* Console floating-point package workspace.  These retain the original TI
+* scratchpad offsets behind the shim's >6000 mapping so the ROM algorithms and
+* every GPL XML caller see the documented ABI unchanged.
+FAC    equ  >604a
+FDVSR  equ  FAC+10
+ARG    equ  >605c
+VSPTR  equ  >606e
+SIGN   equ  >6075
+EXP    equ  >6076
+STATUS equ  >607c
+HIBYTE equ  >0100
+OFERR  equ  >0100
+DZERR  equ  >0200
+R0LSB  equ  WRKSP+1
+R1LSB  equ  WRKSP+3
+R2LSB  equ  WRKSP+5
+R3LSB  equ  WRKSP+7
+R6LSB  equ  WRKSP+13
+R7LSB  equ  WRKSP+15
+R8LSB  equ  WRKSP+17
+
+NTBASE equ  >0000
+CTBASE equ  >0380
+PTBASE equ  >0800
+
+       aorg >0000
+* Reset and maskable exception vectors. GPL-only modules remain masked. A
+* native extension may opt into the Tutor's decrementer at level 3; >B1BA is
+* the fixed module-side frame dispatcher and >6120 its private workspace.
+       data WRKSP,START
+       data WRKSP,START
+       data WRKSP,START
+       data >6120,>b1ba
+       data WRKSP,FAULT
+       data WRKSP,FAULT
+       data WRKSP,FAULT
+       data WRKSP,FAULT
+
+* Keep vectors, the replaceable keyboard profile, and code in one assembler
+* segment.  The profile occupies part of the otherwise-unused vector-to-reset
+* gap; a second AORG caused a forward vector reference to be emitted
+* segment-relative by xas99.
+KEYMAP
+       byte >2c,>0c,>2a,>0a,>2b,>0b,>29,>09
+       byte >14,>1c,>12,>1a,>13,>1b,>11,>19
+       byte >24,>25,>22,>26,>23,>27,>21,>28
+       byte >1d,>15,>0d,>1e,>16,>1f,>17,>20
+       byte >2d,>ad,>0e,>2e,>0f,>2f,>18,>10
+       byte >00,>00,>08,>df,>ba,>db,>30,>dd
+       byte >92,>00,>00,>00,>8d,>00,>00,>a0
+       byte >88,>8b,>8a,>89,>00,>05,>02,>03
+KEYSHFT
+       byte >21,>22,>51,>57,>41,>53,>5a,>58
+       byte >23,>24,>45,>52,>44,>46,>43,>56
+       byte >25,>26,>54,>59,>47,>48,>42,>4e
+       byte >27,>28,>29,>55,>49,>4a,>4b,>4d
+       byte >3d,>7c,>4f,>50,>4c,>2b,>3c,>3e
+       byte >00,>00,>2b,>40,>2a,>7b,>3f,>7d
+       byte >00,>00,>00,>00,>0d,>00,>00,>20
+       byte >08,>0b,>0a,>09
+* Physical LINE7 positions >3C..>3F are deliberately not keyboard contacts;
+* KEYMAP reuses their four bytes as Parsec's compact cursor table. Reuse the
+* corresponding otherwise-unreachable shifted slots for KEYIDX's two-word
+* tail, keeping the fixed 16 KiB core from growing.
+KEYIXT movb *r2,r0
+       rt
+       even
+
+* Use the otherwise-empty vector-to-reset gap for the variable-word source
+* reader and DADD/DSUB front end. Keeping these cold handlers here preserves
+* the ESE's proven 16 KiB core boundary without introducing a second AORG.
+GPLRSW mov  r11,r10                * R5/R7 source -> big-endian word in R2
+       ci   r7,1
+       jeq  GPLRSV
+       mov  r5,r4
+       clr  r2
+       movb *r4,r2
+       clr  r0
+       movb @1(r4),r0
+       srl  r0,8
+       a    r0,r2
+       b    *r10
+GPLRSV mov  r5,r0
+       bl   @SETAR
+       clr  r2
+       movb @VDPDAT,r2
+       inc  @VDPDLY
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY
+       srl  r0,8
+       a    r0,r2
+       b    *r10
+
+GPLDAV bl   @GPLVAD                * DADD/DSUB variable word
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       bl   @GPLVAD
+       bl   @GPLRSW
+       mov  r2,r5
+       bl   @GPLRDW
+       b    @GPLDAX
+* Complete the table-index helper in the remaining vector-to-reset gap. R0
+* arrives as an index-plus-one byte in its high half and returns canonical
+* table data in its high half with a zero low byte.
+KEYIDX srl  r0,8
+       dec  r0
+       a    r0,r2
+       clr  r0
+       jmp  KEYIXT
+
+START  limi 0
+       lwpi WRKSP
+       clr  @GPLFLG
+       seto @VGCLOG                 * invalidate sequential virtual-GROM cache
+       clr  @VDPDLY
+       bl   @PSGMUT
+       bl   @VDPINI
+       bl   @VRCLR
+       bl   @LDFONT
+       bl   @LDTILG
+       bl   @LDCOLR
+       bl   @LDLOGO
+       bl   @SCRINI
+       bl   @DSPON
+       bl   @BOOTBP                * let the display/audio path settle before boot feedback
+       bl   @VGSCAN
+       li   r0,>0242               * row 18, centered READY prompt
+       li   r1,CARTPR
+       bl   @PUTSTR
+       li   r0,>02e5               * row 23, centered below the color bars
+       li   r1,CREDIT
+       bl   @PUTSTR
+
+* The normal boot presentation is deliberately as quiet as the TI title page.
+* Native checks and cartridge discovery run silently; a failed check enters
+* the stable fault loop observed by the emulator regression harness.
+KEYLOP bl   @KEYSCN
+       jeq  KEYLOP
+
+* Match the TI console flow: a key leaves the discovery screen and reveals a
+* numbered program menu built from cartridge header program-list records.
+MENU   bl   @KEYSCN
+       jne  MENU                    * require release of the title key
+       bl   @MENUSC
+MENULP bl   @KEYNUM
+       jeq  MENULP
+       dec  r0                      * menu 1 becomes table index zero
+       mov  @CARTCT,r1
+       s    r0,r1                   * reject a number beyond the discovered list
+       jle  MENULP
+       mov  r0,r1
+       sla  r0,2
+       sla  r1,1
+       a    r1,r0                   * six bytes per table record
+       ai   r0,CARTTB
+       mov  *r0,r4                  * preserve header-selected GPL entry
+MENURL bl   @KEYSCN
+       jne  MENURL                  * do not pass the held menu digit to KSCAN
+* A single neutral matrix sample is not a release boundary on the physical
+* Tutor keyboard: the menu key can open briefly and close again while its
+* contacts settle.  Let it remain open for several video fields before the
+* cartridge's first KSCAN.  Otherwise that rebound is a perfectly valid "new"
+* key to Parsec and its PRESS ANY KEY title appears only as a blip.
+       seto r1
+MENURD dec  r1
+       jne  MENURD
+       mov  r4,r0
+       bl   @VGSET
+       b    @GPLRUN
+
+* ---------------------------------------------------------------------------
+* Hardware initialization and diagnostics
+* ---------------------------------------------------------------------------
+
+PSGMUT li   r0,>9f00
+       movb r0,@SNDOUT
+       li   r0,>bf00
+       movb r0,@SNDOUT
+       li   r0,>df00
+       movb r0,@SNDOUT
+       li   r0,>ff00
+       movb r0,@SNDOUT
+       rt
+
+VDPINI movb @VDPCTL,r0             * reset the two-byte command latch
+       li   r1,VDPREG
+       li   r2,16
+VDPILP movb *r1+,@VDPCTL
+       dec  r2
+       jne  VDPILP
+       rt
+
+DSPON  li   r0,>e081               * 16K, display and VBlank IRQ enabled
+       movb r0,@VDPCTL
+       swpb r0
+       movb r0,@VDPCTL
+       rt
+
+VRCLR  mov  r11,r10                * SETAW uses R11; preserve our caller
+       clr  r0
+       bl   @SETAW
+       clr  r1
+       li   r2,>1000               * Explorer: clear first 4 KiB before title
+VRCLOP movb r1,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  VRCLOP
+       b    *r10
+
+LDFONT mov  r11,r10
+       li   r0,>0900               * PTBASE + (32 * 8)
+       bl   @SETAW
+       li   r1,FONT
+       li   r2,>0200
+FONTLP movb *r1+,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  FONTLP
+       b    *r10
+
+* The console master title leaves its 3x3 TI-logo characters resident in
+* pattern slots 1-9.  PHM3001 later animates those character numbers without
+* reloading them, so a compatible launcher must preserve the same GROM-0
+* pattern block (the tenth pattern is included exactly as the console does).
+LDTILG mov  r11,r10
+       li   r0,>0808
+       bl   @SETAW
+       li   r1,TILOGO
+       li   r2,>0050
+TILGLP movb *r1+,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  TILGLP
+       b    *r10
+
+LDCOLR mov  r11,r10
+       li   r0,CTBASE
+       bl   @SETAW
+       li   r1,COLTAB
+       li   r2,>0020
+COLRLP movb *r1+,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  COLRLP
+       b    *r10
+
+LDLOGO mov  r11,r10
+       li   r0,>0f00               * PTBASE + (>E0 * 8)
+       bl   @SETAW
+       li   r1,LOGPAT
+       li   r3,>0023               * 35 (count,value) runs -> exact 128 bytes
+LOGORL mov  *r1+,r2
+       mov  r2,r0
+       swpb r0                     * value byte into the high half for MOVB
+       srl  r2,8                   * repeat count into the low half
+LOGOLP movb r0,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  LOGOLP
+       dec  r3
+       jne  LOGORL
+       li   r0,>039c               * color groups for patterns >E0->EF
+       bl   @SETAW
+       li   r1,>6700               * dark red foreground on cyan background
+       movb r1,@VDPDAT
+        inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       movb r1,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    *r10
+
+SCRINI mov  r11,r13
+       clr  r0
+       bl   @SETAW
+       li   r1,>2000
+       li   r2,>0300
+SCRCLP movb r1,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  SCRCLP
+       clr  r0                      * rows 0-2: TI-style upper color bars
+       bl   @PUTBAR
+       li   r0,>00c8                * row 6, centered after three blank rows
+       li   r1,TITLE1
+       bl   @PUTSTR
+       li   r0,>0280                * rows 20-22: TI-style lower color bars
+       bl   @PUTBAR
+       b    *r13
+
+BOOTBP mov  r11,r13                * preserve the boot caller across SNDTST
+       li   r1,>c000               * short TI-like power-up pause before the beep
+BOOTDL dec  r1
+       jne  BOOTDL
+       bl   @SNDTST
+       b    *r13
+
+SNDTST mov  r11,r10
+       li   r1,CONG0+>047a         * exact console GROM0 BEEP data after length
+       li   r2,6
+BEEPLP movb *r1+,@SNDOUT
+       dec  r2
+       jne  BEEPLP
+       li   r1,>6000
+SNDDEL dec  r1
+       jne  SNDDEL
+       li   r0,>9f00               * exact second record terminates tone 1
+       movb r0,@SNDOUT
+       b    *r10
+
+* Virtual GROM maps the four PHM3001 6 KiB payloads packed into the Tanam
+* ROM/RAM cartridge board's
+* confirmed ROM windows: packed offsets >0000->1FFF at CPU >4000->5FFF and
+* >2000->5FFF at CPU >8000->BFFF. Logical 2 KiB slot tails fail visibly.
+VGSET  mov  r0,@VGADDR
+       clr  @VGSTAT
+       rt
+
+VGREAD mov  @VGADDR,r1
+VGRMAP
+       ci   r1,>1800
+       jhe  VGRCHK
+       mov  r1,r2                   * authentic console GROM 0 logical slot
+       ai   r2,CONG0
+       li   r3,>1800
+       jmp  VGRSET
+VGRCHK ci   r1,>6000
+       jl   VGRBAD
+       ci   r1,>e000
+       jhe  VGRZER                 * absent cartridge GROM 7: open bus
+       mov  r1,r3
+       andi r3,>e000
+       ai   r3,>1800                * end of this packed 6 KiB GROM slot
+       mov  r1,r2
+       ai   r2,>a000               * logical address minus >6000
+       mov  r2,r0
+       andi r0,>1fff
+       ci   r0,>1800               * physical GROM has no final 2 KiB here
+       jhe  VGRZER                 * no selected device drives the data bus
+       mov  r2,r0
+       srl  r0,13                  * logical 8 KiB slot number, 0..3
+       sla  r0,11                  * remove each slot's absent 2 KiB tail
+       s    r0,r2                   * packed physical offset = logical - tails
+       ci   r2,>2000
+       jl   VGRLOW
+       ai   r2,>6000               * packed >2000 maps to CPU >8000
+       jmp  VGRSET
+VGRLOW ai   r2,>4000
+VGRSET mov  r1,@VGCLOG
+       mov  r2,@VGCPTR
+       mov  r3,@VGCEND
+VGRGET clr  r0                     * canonical GPL byte in high half
+       movb *r2+,r0
+       inc  @VGADDR
+       inc  @VGCLOG
+       mov  r2,@VGCPTR
+       rt
+VGRZER clr  r0                     * MAME/TI tri-state bus default is zero
+       inc  @VGADDR
+       rt
+VGRBAD mov  @GPLFLG,r0              * execution faults here; menu scan reports it
+       jeq  VGRBSC
+       b    @GPLMAP
+VGRBSC seto @VGSTAT
+       rt
+
+* Discover standard TI cartridge program records.  This is the native analogue
+* of the console SGROM title-table builder: inspect each virtual GROM header,
+* take its +6 program-list pointer, and follow bounded linked records of
+* next-address, entry-address, name-length, and name.  No title or GPL entry is
+* compiled into the ESE ROM.
+VGSCAN mov  r11,r15
+       clr  @CARTCT
+       li   r8,>6000                * cartridge GROMs 3 through 6
+       li   r9,4
+VGSBAS mov  r8,r0
+       bl   @VGSET
+       bl   @VGREAD
+       ci   r0,>aa00
+       jne  VGSNXT
+       bl   @VGREAD                 * version/compatibility byte
+       mov  r0,r1
+       andi r1,>8000                * TI reserves negative versions for variants
+       jne  VGSNXT
+       mov  r8,r0
+       ai   r0,6                    * standard program-list pointer
+       bl   @VGSET
+       bl   @VGREAD
+       mov  r0,r4
+       bl   @VGREAD
+       srl  r0,8
+       a    r0,r4
+VGSNOD jeq  VGSNXT                 * both incoming paths just set R4 status
+       mov  r4,r0
+       bl   @VGOKAD
+       mov  r0,r0
+       jne  VGSNXT
+       mov  r4,r0
+       bl   @VGSET
+       bl   @VGREAD                 * linked-list next pointer
+       mov  r0,r5
+       bl   @VGREAD
+       srl  r0,8
+       a    r0,r5
+       bl   @VGREAD                 * executable GPL entry
+       mov  r0,r6
+       bl   @VGREAD
+       srl  r0,8
+       a    r0,r6
+       bl   @VGREAD                 * one-byte title length
+       mov  r0,r7
+       srl  r7,8
+       jeq  VGSNXT
+       ci   r7,24                   * fit a 32-column numbered menu safely
+       jh   VGSNXT
+       mov  r6,r0
+       bl   @VGOKAD
+       mov  r0,r0
+       jne  VGSNXT
+       mov  @VGADDR,r10             * first title character
+       mov  r10,r0
+       bl   @VGOKAD
+       mov  r0,r0
+       jne  VGSNXT
+       mov  r10,r0
+       a    r7,r0
+       dec  r0                      * last title character must also be mapped
+       bl   @VGOKAD
+       mov  r0,r0
+       jne  VGSNXT
+       mov  @CARTCT,r1
+       mov  r1,r2
+       sla  r1,2
+       sla  r2,1
+       a    r2,r1
+       ai   r1,CARTTB
+       mov  r6,*r1+
+       mov  r10,*r1+
+       mov  r7,*r1
+       inc  @CARTCT
+       mov  @CARTCT,r0
+       ci   r0,CARTMX
+       jeq  VGSDON
+       mov  r5,r4
+       jmp  VGSNOD
+VGSNXT ai   r8,>2000
+       dec  r9
+       jne  VGSBAS
+VGSDON b    *r15
+
+* R0 is valid only when it addresses a physically populated byte in the four
+* packed 6 KiB virtual-GROM slots.
+VGOKAD ci   r0,>6000
+       jhe  VGOCAR
+       ci   r0,>1800                * complete 6 KiB console GROM0 device
+       jl   VGOGUD
+       jmp  VGOBA
+VGOCAR
+       ci   r0,>e000
+       jhe  VGOBA
+       mov  r0,r1
+       andi r1,>1fff
+       ci   r1,>1800
+       jhe  VGOBA
+VGOGUD
+       clr  r0
+       rt
+VGOBA  li   r0,>ff00
+       rt
+
+* Smallest GPL execution slice: execute the two trusted entry operations
+* before CALL >C036. GPL scratchpad >8300->83FF is backed by Tanam low
+* SRAM >6000->60FF. Keep TI's public GPL scratchpad ABI: the data-stack
+* pointer STKDAT at >8372 starts at >9e, while SUBSTK at >8373 starts at
+* >7e and return words begin at >8380. The first unsupported opcode remains
+* fail-visible.
+GPLRUN li   r1,>6000                 * deterministic TI >8300->83ff scratchpad
+       li   r2,>0100                 * Tanam low SRAM is undefined at power-on
+       clr  r0
+GPLRCL movb r0,*r1+
+       dec  r2
+       jne  GPLRCL
+       li   r0,>9e00                 * TI GROM 0 baseline: first PUSH uses >839f
+       movb r0,@>6072                * STKDAT must not begin inside module RAM
+       li   r0,>7e00
+       movb r0,@>6073
+       clr  @>607c                   * STATUS, YPT and XPT
+       clr  @>607e
+       clr  @>60fa                   * emulator-only scripted GPL key latch
+       clr  @TICKPD                  * no stale frame pending at GPL entry
+       li   r1,KEYLAST                * first press in every KSCAN mode is new
+       li   r2,6
+GPLKCL clr  *r1+
+       dec  r2
+       jne  GPLKCL
+       clr  @KEYDEF                 * TI-99/4A standard mode is the boot default
+       li   r0,>e000                 * native Tutor default: 16K, 8x8 sprites
+       movb r0,@VDPSAV               * seed TI's saved VDP register-1 byte
+       inc  @GPLFLG
+GPLLOP bl   @GPLTCK                 * native VBlank/TIME/sound service
+       bl   @VGREAD
+       mov  r0,@GPLCOD
+       ci   r0,>0000                * RTN
+       jne  GPLNRT
+       b    @GPLRTN
+GPLNRT
+       ci   r0,>0100                * RTNC preserves the GPL condition bit
+       jne  GPLNRD
+       b    @GPLRTC
+GPLNRD
+       ci   r0,>0200                * RAND immediate modulus
+       jne  GPLNRD2
+       b    @GPLRND
+GPLNRD2 ci  r0,>0300                * SCAN keyboard
+       jne  GPLNFM
+       b    @GPLSCN
+GPLNFM
+       ci   r0,>0800                * FORMAT mini-interpreter
+       jne  GPLNFM2
+       b    @GPLFOR
+GPLNFM2
+       ci   r0,>0f00                * XML console-ROM service
+       jne  GPLNXML
+       b    @GPLXML
+GPLNXML
+       ci   r0,>0900                * H/GT/CARRY/OVF test STATUS bits 7/6/4/3
+       jl   GPLNGT
+       ci   r0,>0d00
+       jh   GPLNGT
+       ci   r0,>0b00                * >0B is ENTRY, not a status test
+       jeq  GPLNGT
+GPLTSG
+       b    @GPLTST
+GPLNGT
+* Dispatch the common animation opcodes before the colder console services.
+* Wumpus's title loop is dominated by BR, INC/DEC, ADD, SRC, and ST; the old
+* linear chain made each one pass dozens of unrelated comparisons.
+       mov  r0,r1                   * BR/BS families >40..>7f
+       andi r1,>e000
+       ci   r1,>4000
+       jne  GPLHBS
+       b    @GPLBR
+GPLHBS ci   r1,>6000
+       jne  GPLHUN
+       b    @GPLBR
+GPLHUN mov  r0,r1                   * unary >80..>87 and >90..>97
+       ci   r0,>9000                * common direct-byte INC
+       jeq  GPLHUF
+       ci   r0,>9200                * common direct-byte DEC
+       jne  GPLHUG
+GPLHUF b    @GPLUFD
+GPLHUG
+       andi r1,>f800
+       ci   r1,>8000
+       jne  GPLHIN
+       b    @GPLUNA
+GPLHIN ci   r1,>9000
+       jne  GPLHA0
+       b    @GPLUNA
+GPLHA0 mov  r0,r1                   * ADD/DADD/SUB/DSUB family >A0..>A7
+       andi r1,>f800
+       ci   r1,>a000
+       jne  GPLHSR
+       mov  r0,r1
+       andi r1,>0100                * odd opcode is the word form
+       jne  GPLHAW
+       ci   r0,>a000                * retain hot short-direct ADD fast path
+       jeq  GPLHAF
+       b    @GPLARI
+GPLHAF b    @GPLAFD
+GPLHAW mov  r0,r1
+       andi r1,>0200                * immediate source for A3/A7
+       jne  GPLHAWI
+       b    @GPLDAV
+GPLHAWI b   @GPLDAI
+GPLHSR ci   r0,>ea00                * common SRC immediate-count byte
+       jne  GPLHSV
+       b    @GPLSFD
+GPLHSV ci   r0,>e800                * SRC variable-count byte
+       jeq  GPLHSG
+       ci   r0,>de00                * SRA immediate-count byte
+       jeq  GPLHSG
+       mov  r0,r1                   * SRC/DSRC and SLL/SRL immediate families
+       andi r1,>fe00
+       ci   r1,>ea00
+       jeq  GPLHSG
+       ci   r1,>e200
+       jeq  GPLHSG
+       ci   r1,>e600
+       jeq  GPLHSG
+       ci   r0,>df00                * DSRA immediate word
+       jne  GPLHST
+GPLHSG b    @GPLSRI
+GPLHST ci   r0,>bc00                * common ST variable/immediate byte
+       jne  GPLHSI
+       b    @GPLSVFD
+GPLHSI ci   r0,>be00
+       jne  GPLHCOLD
+       b    @GPLST
+GPLHCOLD
+       ci   r0,>0500                * B absolute GPL address
+       jne  GPLNBL
+       b    @GPLBLA
+GPLNBL
+       ci   r0,>0600                * CALL absolute GPL address
+       jne  GPLNCA
+       b    @GPLCAL
+GPLNCA
+       ci   r0,>0400                * BACK: set VDP backdrop register
+       jne  GPLNBK
+       b    @GPLBAK
+GPLNBK
+       ci   r0,>0700                * ALL: fill 32x24 name table
+       jne  GPLNAL
+       b    @GPLALL
+GPLNAL
+       mov  r0,r1                   * MOVE family >20..>3f
+       andi r1,>e000
+       ci   r1,>2000
+       jne  GPLNMV
+       b    @GPLMOV
+GPLNMV
+       ci   r0,>8800                * FETCH caller-inline byte
+       jne  GPLNFT
+       b    @GPLFET
+GPLNFT ci   r0,>8900                * DFETCH caller-inline word
+       jne  GPLNCS
+       b    @GPLFET
+GPLNCS ci   r0,>8a00                * CASE byte
+       jne  GPLNCD
+       b    @GPLCAS
+GPLNCD ci   r0,>8b00                * DCASE word
+       jne  GPLNIZ
+       b    @GPLCAS
+GPLNIZ
+       ci   r0,>8c00                * PUSH byte
+       jne  GPLNIZP
+       b    @GPLPUS
+GPLNIZP
+       ci   r0,>8e00                * CZ byte
+       jne  GPLNIZ2
+       b    @GPLIFZ
+GPLNIZ2
+       ci   r0,>8f00                * DCZ word
+       jne  GPLNCL
+       b    @GPLIFZ
+GPLNCL
+       mov  r0,r1                   * comparison families C4..DB
+       andi r1,>fc00
+       ci   r1,>c400
+       jl   GPLNEQ
+       ci   r1,>d800
+       jh   GPLNEQ
+       b    @GPLEQU
+GPLNEQ
+       mov  r0,r1                   * MUL/DMUL, variable/immediate family
+       andi r1,>fc00
+       ci   r1,>a800
+       jne  GPLNMU
+       b    @GPLMUL
+GPLNMU
+       ci   r0,>ae00                * DIV immediate byte
+       jne  GPLNDIV
+       b    @GPLDIV
+GPLNDIV ci  r0,>af00                * DDIV immediate word
+       jne  GPLNDS
+       b    @GPLDDI
+GPLNDS
+       ci   r0,>bf00                * DST immediate word
+       jne  GPLNDI
+       b    @GPLDI
+GPLNDI ci   r0,>bd00                * DST variable word
+       jne  GPLNDV
+       b    @GPLDV
+GPLNDV ci   r0,>b000                * byte AND/OR/XOR, variable/immediate
+       jl   GPLNOR
+       ci   r0,>ba00
+       jh   GPLNOR
+       b    @GPLLOG
+GPLNOR ci   r0,>c000                * EX variable byte
+       jne  GPLNEX
+       b    @GPLLOG                 * share the two-operand byte reader
+GPLNEX ci   r0,>f600                * I/O immediate service selector
+       jne  GPLNIO
+       b    @GPLIO
+GPLNIO
+       ori  r0,>8000
+       b    @FAULT
+GPLMAP li   r0,>7e00
+       b    @UNSUP
+
+* XML >10: convert an unsigned decimal string in VDP RAM to the TI eight-byte
+* radix-100 floating format.  PHM3001 puts the first character address in
+* FAC+12 (>8356) before asking the console service to convert loan amounts and
+* payment counts.  Preserve the real ABI instead of recognizing scene values:
+* up to fourteen decimal digits are grouped into seven base-100 mantissa
+* bytes, with the biased exponent in FAC.  The first non-digit terminates.
+GPLXML bl   @VGREAD                 * XML selector follows opcode
+       mov  @VGSTAT,r1
+       jne  GPLMAP
+GPLX01 srl  r0,8
+       ci   r0,>0070                * cartridge XML >70: module main entry
+       jne  GPLX01A
+       mov  @>bffe,r1               * TTEX stores (entry-1), erased ROM=>FFFF
+       inc  r1                      * restore entry; erased descriptor=>0000
+       jeq  GPLMAP                  * no native provider: retain visible fault
+* Always establish the standard TMS9900 return link.  A non-returning module
+* such as PHM3052 simply never consumes R11, while a returning provider such
+* as PHM3112 must receive the link before it saves and later restores it.  Do
+* not make correctness depend on a second, odd-byte descriptor read from the
+* physical cartridge bus after the entry pointer has already been accepted.
+       bl   *r1
+       b    @GPLLOP
+GPLX01A
+       ci   r0,>00f0                * GROM0 copied-scratchpad bit reversal helper
+       jne  GPLXDSR
+       li   r15,VDPCTL              * relocated helper addresses Tutor VDP via R15
+       bl   @>6002                  * vector/code copied by GROM0 MOVE to GPL RAM
+       b    @GPLLOP
+GPLXDSR
+* XML >19 (SROM) and >1A (SGROM) are the two halves of GROM0's DSR link.
+* With no TI peripheral ROM and no matching GROM-resident DSR, both searches
+* return through the console RESET path with the GPL condition bit clear.
+* Keep that exact no-match contract here; CS1 will later replace this fallback
+* after the Tutor cassette transport and TI record codec have been translated.
+       mov  r0,r2
+       ai   r2,->0019
+       andi r2,>fffe                * selectors >19 and >1A normalize to zero
+       jne  GPLXTB0
+       b    @GPLBEX                 * console RESET: clear condition and continue
+GPLXTB0 ci   r0,>0012
+       jh   GPLXBND
+       mov  r0,r2
+       sla  r2,1
+       mov  @GPLXTB(r2),r1
+       b    *r1
+GPLXBND
+       jmp  GPLMAP                  * local branch also makes room for TTBI v1
+GPLXTB data GPLMAP,GPLMAP,GPLXRNU,GPLXSTT,GPLMAP,GPLMAP
+       data GPLXFAD,GPLXFSU,GPLXFMU,GPLXFDV,GPLXFCO
+       data GPLXSAD,GPLXSSU,GPLXSMU,GPLXSDI,GPLXSCO
+       data GPLXCSN,GPLMAP,GPLXCFI
+GPLXFAD
+       li   r10,GPLLOP              * FADD: FAC := ARG + FAC, no stack pop
+       b    @FADD1
+GPLXFSU
+       li   r10,GPLLOP              * FSUB: FAC := ARG - FAC, no stack pop
+       neg  @FAC
+       b    @FADD1
+GPLXSAD
+       bl   @SADD                   * FAC := VDP-stack value + FAC
+       b    @GPLLOP
+GPLXSSU
+       bl   @SSUB                   * FAC := VDP-stack value - FAC
+       b    @GPLLOP
+GPLXSMU
+       bl   @SMULT                  * FAC := VDP-stack value * FAC
+       b    @GPLLOP
+GPLXFMU
+       li   r10,GPLLOP              * FMULT: FAC := ARG * FAC, no stack pop
+       b    @FMULT1
+GPLXSDI
+       li   r10,GPLLOP              * SDIV: FAC := VDP-stack value / FAC
+       bl   @POPSTK
+       b    @FDIV1
+GPLXCFI
+       bl   @CFI                    * floating FAC -> signed 16-bit FAC word
+       b    @GPLLOP
+GPLXFDV
+       bl   @FDIV                   * FAC := ARG / FAC (TI ROM convention)
+       b    @GPLLOP
+GPLXSTT
+       bl   @STEXIT                 * publish comparison-to-zero status
+       b    @GPLLOP
+GPLXFCO
+       li   r10,GPLLOP              * FCOMP: compare ARG directly with FAC
+       jmp  FCOMC
+GPLXSCO
+       bl   @SCOMP                  * compare VDP-stack value with FAC
+       b    @GPLLOP
+GPLXRNU
+       li   r10,GPLLOP              * ROUNU: FAC+10 supplies the digit offset
+       clr  r1
+       movb @FAC+10,r1
+       srl  r1,8
+       b    @ROUNUP
+GPLXCSN
+       mov  @>6056,r0               * FAC+12: VDP string pointer
+       bl   @SETAR
+       li   r4,>6100                * temporary unpacked decimal digits
+       clr  r6
+GPLXRD clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r8,8
+       ai   r8,->0030
+       jl   GPLXEN
+       ci   r8,10
+       jhe  GPLXEN
+       sla  r8,8
+       movb r8,*r4+
+       inc  r6
+       ci   r6,14
+       jl   GPLXRD
+GPLXEN li   r4,>604a                * clear FAC (>834A..>8351)
+       li   r5,4
+       clr  r0
+GPLXCL mov  r0,*r4+
+       dec  r5
+       jne  GPLXCL
+       mov  r6,r6
+       jeq  GPLXZRO
+       mov  r6,r5
+       dec  r5
+       srl  r5,1
+       ai   r5,>0040                * biased radix-100 exponent
+       sla  r5,8
+       movb r5,@>604a
+       li   r4,>6100                * source digits
+       li   r7,>604b                * mantissa destination
+       mov  r6,r5
+       andi r5,1
+       jeq  GPLXPR
+       clr  r8                      * odd digit count: leading 0d pair
+       movb *r4+,r8
+       movb r8,*r7+
+       dec  r6
+       jeq  GPLXSTS
+GPLXPR clr  r8
+       movb *r4+,r8                 * tens digit in high byte
+       srl  r8,8
+       mov  r8,r9
+       sla  r8,2
+       a    r9,r8
+       sla  r8,1                    * digit * 10
+       clr  r9
+       movb *r4+,r9
+       srl  r9,8
+       a    r9,r8
+       sla  r8,8
+       movb r8,*r7+
+       dect r6
+       jgt  GPLXPR
+GPLXSTS
+       mov  @>604a,r0               * XML exits with status reflecting FAC
+       stst r1
+       movb r1,@>607c
+       b    @GPLLOP
+GPLXZRO
+       clr  r1
+       movb r1,@>607c
+       b    @GPLLOP
+
+* ---------------------------------------------------------------------------
+* TI console floating-point XML services
+* ---------------------------------------------------------------------------
+* This is the arithmetic core from the TI-99/4A console floating-point
+* package, relocated onto the shim's mapped GPL scratchpad.  Keeping the
+* original radix-100 algorithms matters: GPL modules depend on their rounding,
+* VDP-stack order, status byte, and error-byte behavior, not merely the final
+* decimal answer.  POPSTK is the only hardware-facing replacement; it uses the
+* Pyuuta VDP ports and required recovery cadence.
+
+POPSTK
+       mov  r11,r4
+       mov  @VSPTR,r0
+       bl   @SETAR
+       mov  r4,r11
+       mov  @VSPTR,r0
+       ai   r0,-8
+       mov  r0,@VSPTR
+       li   r6,ARG
+       li   r5,8
+POPST1 movb @VDPDAT,*r6+
+       inc  @VDPDLY
+       dec  r5
+       jne  POPST1
+       rt
+
+* Exact TI XML >0F stack compare. Preserve operand order, sign handling, and
+* the status byte consumed by the following GPL conditional branches.
+SCOMP  mov  r11,r10
+       bl   @POPSTK
+FCOMC
+       li   r7,ARG
+       li   r5,FAC
+       c    *r7,*r5+
+       jne  SCOMRT
+       mov  *r7+,r6
+       jeq  SCOMRT
+       jgt  SCOM01
+       mov  r5,r6
+       mov  r7,r5
+       mov  r6,r7
+SCOM01 c    *r7+,*r5+
+       jne  SCOMRT
+       c    *r7+,*r5+
+       jne  SCOMRT
+       c    *r7,*r5
+SCOMRT stst r2
+       movb r2,@STATUS
+       b    *r10
+
+SSUB   mov  r11,r10
+       bl   @POPSTK
+       neg  @FAC
+       jmp  FADD1
+SADD   mov  r11,r10
+       bl   @POPSTK
+FADD1  mov  @ARG,r7
+       jeq  FADD02
+       mov  @FAC,r8
+       jne  FADD03
+       li   r1,-8
+FADD01 mov  @ARG+8(r1),@FAC+8(r1)
+       inct r1
+       jlt  FADD01
+FADD02 b    @STEX
+FADD03 xor  r8,r7
+       abs  @FAC
+       abs  @ARG
+       li   r3,-8
+FADD20 c    @FAC+8(r3),@ARG+8(r3)
+       jgt  FADD05
+       jlt  FADD21
+       inct r3
+       jne  FADD20
+       jmp  FADD05
+FADD21 mov  @ARG+8(r3),r0
+       mov  @FAC+8(r3),@ARG+8(r3)
+       mov  r0,@FAC+8(r3)
+       inct r3
+       jne  FADD21
+       xor  r7,r8
+FADD05 clr  r5
+       clr  @FAC+8
+       clr  @ARG+8
+       movb r8,@SIGN
+       clr  r6
+       movb @FAC,@R6LSB
+       mov  r6,@EXP
+       movb r5,@FAC
+       sb   @ARG,@R6LSB
+       ci   r6,7
+       jgt  FADD15
+       mov  r6,r0
+       li   r8,HIBYTE
+       li   r9,100*HIBYTE
+       li   r5,FAC+9
+       li   r6,ARG+9
+       s    r0,r6
+       mov  r0,r4
+       ai   r4,-9
+       mov  r7,r1
+       jlt  FADD11
+FADD06 ab   *r6,*r5
+       cb   *r5,r9
+       jl   FADD07
+       sb   r9,*r5
+       ab   r8,@-1(r5)
+FADD07 dec  r5
+       dec  r6
+       inc  r4
+       jlt  FADD06
+       jmp  FADD09
+FADD08 dec  r5
+       ab   r8,*r5
+FADD09 sb   r9,*r5
+       jgt  FADD08
+       jeq  FADD08
+       ab   r9,*r5
+       movb @FAC,r1
+       jeq  FADD10
+       inc  @EXP
+       li   r1,FAC+8
+       li   r2,9
+FADD30 movb *r1,@1(r1)
+HX01   equ  $-1
+       dec  r1
+       dec  r2
+       jne  FADD30
+FADD10 jmp  ROUN1
+FADD11 sb   *r6,*r5
+       jgt  FADD12
+       jeq  FADD12
+       ab   r9,*r5
+       sb   r8,@-1(r5)
+FADD12 dec  r5
+       dec  r6
+       inc  r4
+       jlt  FADD11
+       jmp  FADD14
+FADD13 ab   r9,*r5
+       dec  r5
+       sb   r8,*r5
+FADD14 movb *r5,r4
+       jlt  FADD13
+       jmp  NORMAL
+FADD15 jmp  PACKUP
+
+SMULT  mov  r11,r10
+       bl   @POPSTK
+FMULT1 li   r3,FAC
+       li   r5,ARG
+       mov  *r3,r8
+       jeq  FMULZR
+       xor  *r5,r8
+       abs  *r5
+       jeq  FMULZR
+       abs  *r3
+       clr  r9
+       movb *r3,r9
+       ab   *r5,r9
+       swpb r9
+       ai   r9,-63
+       mov  r9,@EXP
+       movb r8,@SIGN
+       li   r5,FAC+8
+FMCLR  clr  *r5+
+       ci   r5,FAC+16
+       jne  FMCLR
+       li   r5,FAC+8
+FMUL02 dec  r5
+       movb *r5,r0
+       jeq  FMUL02
+       li   r7,8
+FMUL03 dec  r7
+       movb @ARG(r7),r0
+       jeq  FMUL03
+       clr  r0
+       mpy  r0,r2
+       mov  r5,r6
+       li   r8,R0LSB
+       li   r9,100
+FMUL04 mov  r7,r4
+       a    r7,r6
+       movb *r5,@R3LSB
+       movb r3,*r5
+FMUL05 movb @ARG(r4),*r8
+       mpy  r3,r0
+       movb *r6,@R2LSB
+       a    r2,r1
+       div  r9,r0
+       movb @R1LSB,*r6
+       dec  r6
+       ab   *r8,*r6
+       dec  r4
+       jgt  FMUL05
+       dec  r6
+       dec  r5
+       ci   r5,FAC
+       jgt  FMUL04
+FMEND  clr  @FAC+10
+NORMAL li   r1,-9
+NORM01 movb @FAC+10(r1),r2
+       jne  NORM02
+       inc  r1
+       jlt  NORM01
+FMULZR clr  @FAC
+       clr  @FAC+2
+       jmp  STEX
+NORM02 mov  r1,r0
+       ai   r0,9
+       jeq  ROUN1
+       s    r0,@EXP
+       li   r2,FAC+1
+NORM03 movb @FAC+10(r1),*r2+
+       inc  r1
+       jlt  NORM03
+NORM04 movb r1,*r2+
+       dec  r0
+       jgt  NORM04
+ROUN1  li   r0,50*HIBYTE
+       c    @FAC+8,r0
+       jlt  PACKUP
+       li   r1,7
+ROUNUP li   r2,1*HIBYTE
+       li   r0,100*HIBYTE
+ROUN02 ab   r2,@FAC(r1)
+       cb   @FAC(r1),r0
+       jl   PACKUP
+       sb   r0,@FAC(r1)
+       dec  r1
+       jgt  ROUN02
+       inc  @EXP
+       movb r2,@FAC+1
+PACKUP mov  @EXP,r3
+       ci   r3,128
+       jhe  OVEXP1
+       movb @R3LSB,@FAC
+       movb @SIGN,r2
+       inv  r2
+       jlt  PACK01
+       neg  @FAC
+PACK01 jmp  STEX
+STEXIT mov  r11,r10
+STEX   mov  @FAC,r1
+       stst r2
+       movb r2,@STATUS
+       b    *r10
+
+DIVZER li   r9,DZERR
+       jmp  BIGFLT
+OVEXP1 movb @EXP,r2
+       jlt  FMULZR
+OV1    li   r9,OFERR
+BIGFLT li   r0,->7f63
+       movb @SIGN,r2
+       jlt  BIGF01
+       neg  r0
+BIGF01 li   r2,FAC
+       mov  r0,*r2+
+       li   r0,>6363
+       mov  r0,*r2+
+       mov  r0,*r2+
+       mov  r0,*r2
+       movb r9,@FAC+10
+       jmp  STEX
+
+FDIV   mov  r11,r10
+FDIV1  li   r3,FAC
+       mov  *r3,r8
+       li   r0,ARG
+       xor  *r0,r8
+       movb r8,@SIGN
+       abs  *r3
+       jeq  DIVZER
+       abs  *r0
+       jeq  FMULZR
+       movb *r0,r9
+       sb   *r3,r9
+       sra  r9,8
+       ai   r9,64
+       mov  r9,@EXP
+       li   r4,4
+       li   r5,ARG+8
+FDV01  mov  *r3+,@8(r3)
+       clr  *r5+
+       dec  r4
+       jgt  FDV01
+       movb r4,@ARG
+       li   r5,R0LSB
+       li   r6,R1LSB
+       li   r7,100
+HX0064 equ  $-2
+       clr  r2
+       movb @FDVSR+1,@R2LSB
+       ci   r2,49
+       jgt  FDIV06
+       inc  r2
+       clr  r3
+       mov  r7,r4
+       div  r2,r3
+       li   r9,FDVSR+8
+FDVLP  li   r4,8
+FDIV04 dec  r4
+       dec  r9
+       movb *r9,r0
+       jeq  FDIV04
+       clr  r0
+FDIV05 mov  r0,r2
+       movb *r9,*r5
+       mpy  r3,r0
+       a    r2,r1
+       div  r7,r0
+       movb *r6,*r9
+       dec  r9
+       dec  r4
+       jgt  FDIV05
+       ci   r9,FDVSR
+       jne  FDVLPA
+       li   r9,ARG+8
+       jmp  FDVLP
+FDVLPA movb *r5,@ARG
+FDIV06 li   r6,8
+FDIV07 dec  r6
+       movb @FDVSR(r6),r0
+       jeq  FDIV07
+       clr  r7
+       movb @FDVSR+1,@R7LSB
+       mov  r7,r8
+       mpy  @HX0064,r8
+       movb @FDVSR+2,@R8LSB
+       a    r8,r9
+       li   r5,-9
+       li   r11,ARG
+FDIV08 clr  r2
+       movb *r11,@R2LSB
+       mpy  @HX0064,r2
+       clr  r0
+       movb @1(r11),@R0LSB
+       a    r0,r3
+       div  r7,r2
+       mpy  @HX0064,r3
+       movb @2(r11),@R0LSB
+       a    r0,r4
+       mov  r2,r0
+       mpy  r8,r0
+       c    r2,@HX0064
+       jeq  FDIV09
+       s    r4,r1
+       jmp  FDIV11
+FDIV09 s    r4,r1
+FDIV10 dec  r2
+       s    r9,r1
+FDIV11 jgt  FDIV10
+       mov  r2,r2
+       jeq  FDIV16
+       clr  r3
+       mov  r6,r4
+       a    r6,r11
+FDIV12 mov  r0,r3
+       movb @FDVSR(r4),@R0LSB
+       mpy  r2,r0
+       a    r3,r1
+       div  @HX0064,r0
+       sb   @R1LSB,*r11
+       jgt  FDIV13
+       jeq  FDIV13
+       ab   @HX0064+1,*r11
+       inc  r0
+FDIV13 dec  r11
+       dec  r4
+       jgt  FDIV12
+       sb   @R0LSB,*r11
+       jgt  FDIV16
+       jeq  FDIV16
+       dec  r2
+       mov  r6,r4
+       a    r6,r11
+FDIV14 ab   @FDVSR(r4),*r11
+       cb   *r11,@HX0064+1
+       jl   FDIV15
+       sb   @HX0064+1,*r11
+       ab   @HX01,@-1(r11)
+FDIV15 dec  r11
+       dec  r4
+       jgt  FDIV14
+FDIV16 movb @R2LSB,@FDVSR(r5)
+       inc  r11
+       inc  r5
+       jlt  FDIV08
+       b    @FMEND
+GPLCAL bl   @VGREAD                 * high target byte
+GPLCL1
+       mov  r0,r5
+       bl   @VGREAD                 * low target byte
+GPLCL2
+       srl  r0,8
+       a    r0,r5
+       clr  r3
+       movb @>6073,r3               * TI SUBSTK is an 8-bit scratchpad offset
+       ai   r3,>0200
+       ci   r3,>fe00
+       jl   GPLCOK
+       b    @GPLSTK
+GPLCOK
+       movb r3,@>6073
+       srl  r3,8
+       ai   r3,>6000
+       mov  @VGADDR,*r3             * return is after CALL operands
+       li   r1,>2000
+       szcb r1,@>607c               * CALL resets the GPL condition bit
+       mov  r5,r0
+       bl   @VGOKAD                 * original GROM0 or populated module byte
+       mov  r0,r0
+       jne  GPLCSV
+       mov  r5,@VGADDR
+       b    @GPLLOP
+GPLBLA bl   @VGREAD                 * absolute long branch
+GPLBL1 mov  r0,r5
+       bl   @VGREAD
+GPLBL2 srl  r0,8
+       a    r0,r5
+       mov  r5,r0
+       bl   @VGOKAD
+       mov  r0,r0
+       jne  GPLCSV                 * GROMs 1/2 remain absent in this target
+GPLBL3 mov  r5,@VGADDR
+       li   r1,>2000
+       szcb r1,@>607c               * B resets the GPL condition bit
+       b    @GPLLOP
+GPLCSV li   r0,>7600
+       b    @UNSUP
+GPLRTN li   r1,>2000
+       szcb r1,@>607c               * RTN resets; RTNC enters below and preserves
+GPLRTC clr  r3
+       movb @>6073,r3
+       ci   r3,>8000
+       jhe  GPLROK
+       b    @GPLSTK                  * visible return-stack underflow
+GPLROK
+       mov  r3,r4
+       srl  r3,8
+       ai   r3,>6000
+       mov  *r3,@VGADDR
+       ai   r4,>fe00
+       movb r4,@>6073
+       b    @GPLLOP
+GPLBR  clr  r1
+       movb @>607c,r1
+       andi r1,>2000
+       mov  @GPLCOD,r4
+       andi r4,>2000                * BR=>0, BS=>condition-bit mask
+       c    r1,r4
+       jeq  GPLBTK                  * matching states take the branch
+       bl   @VGREAD                 * consume unused branch-address byte
+       jmp  GPLBEX
+GPLBTK mov  @VGADDR,r5
+       dec  r5                      * use the opcode's own 8 KiB slot
+       andi r5,>e000
+       mov  @GPLCOD,r4
+       andi r4,>1f00
+       a    r4,r5
+       bl   @VGREAD                 * low eight bits of branch address
+GPLB01
+       srl  r0,8
+       a    r0,r5
+       mov  r5,@VGADDR
+GPLBEX li   r1,>2000                * every branch consumes the condition
+       szcb r1,@>607c
+       b    @GPLLOP
+GPLTST mov  @GPLCOD,r0              * low three opcode bits are TI shift count
+       srl  r0,8                    * H=1, GT=2, CARRY=4, OVF=5
+       andi r0,7
+       movb @STATUS,r1
+       sla  r1,0                    * variable count in R0; selected bit -> carry
+       li   r2,>2000
+       jnc  GPLTS0
+       socb r2,@STATUS
+       jmp  GPLTSE
+GPLTS0 szcb r2,@STATUS
+GPLTSE
+       b    @GPLLOP
+GPLBAK bl   @VGREAD
+GPLK01
+       movb r0,@VDPCTL
+       li   r0,>8700
+       movb r0,@VDPCTL
+       b    @GPLLOP
+GPLRND li   r4,>6fe5                * TI console GPL random generator
+       mpy  @>60c0,r4
+       ai   r5,>7ab9
+       mov  r5,@>60c0               * WKSC seed/state
+       bl   @VGREAD
+GPLRN1 srl  r0,8
+       mov  r0,r6
+       inc  r6                      * encoded modulus is operand + 1
+       clr  r4
+       swpb r5
+       div  r6,r4
+       swpb r5
+       movb r5,@>6078               * RANDOM
+       b    @GPLLOP
+* VBlank is sampled once by GPLTCK at the dispatch boundary above.  SCAN must
+* not read VDP status a second time: doing so acknowledges a physical VBlank
+* before the frame service can advance TIME, sprite motion, and sound lists.
+GPLSCN clr  r0
+       movb @>60fa,r0               * deterministic emulator-only key queue
+       jeq  GPLSCPH
+       clr  @>60fa
+       li   r1,>2000
+       jmp  GPLSKV
+GPLSCPH bl  @KEYGET                 * complete modified-Tutor matrix -> TI code
+GPLSKV movb r0,@>6075
+       movb r1,@>607c               * TI KSCAN replaces STATUS: >20 new, >00 held/up
+GPLSKX b    @GPLLOP
+
+* Poll VDP VBlank at every GPL dispatch. This deliberately does not depend on
+* a TMS9995 interrupt vector. A newly observed VBlank is deferred by one GPL
+* opcode before TIME and the other frame services advance. That preserves the
+* asynchronous console contract for wait loops such as ST TIME,saved / CEQ:
+* when VBlank arrives immediately before ST, the tick becomes visible before
+* the following opcode rather than being copied into saved and lost. Reading
+* status acknowledges the VDP interrupt and preserves it in TI VDPST.
+*
+* The same tick advances an active TI sound list. GPL I/O stores its next
+* record address in SNDADD (>83CC), delay in STFLGS (>83CE), and source bit in
+* FLAGS (>83FD bit 0: 0=virtual GROM, 1=VRAM). Count >00 branches within the
+* current memory and >FF branches while switching GROM/VRAM; an ordinary
+* record's zero delay terminates. All return state lives in dedicated shim RAM
+* because VGREAD and SETAR use R11 themselves.
+GPLTCK mov  r11,@TICKRT
+       clr  r2
+       movb @TICKPD,r2
+       jeq  GPLTPOL
+       clr  @TICKPD
+
+* Apply the VBlank observed at the preceding GPL boundary.
+GPLTVB clr  r2
+       movb @>6079,r2               * TIME
+       ai   r2,>0100
+       movb r2,@>6079
+       bl   @KEYQUT                  * console-wide TI FCTN-= / 99/4 Shift-Q
+       movb @GPLFLG,r1               * high byte: module owns a different SAT
+       jeq  GPLTGM
+       blwp @USRIV                    * registered module hook replaces generic motion
+       jmp  GPLTNM
+GPLTGM
+       bl   @GPLMOT                  * TI automatic sprite-motion service
+GPLTNM
+
+       mov  @>60cc,r4               * SNDADD; zero means no active list
+       jne  GPLTACT
+       b    @GPLTDN
+GPLTACT
+       clr  r2
+       movb @>60ce,r2               * STFLGS delay in high byte
+       jeq  GPLTSP                  * tolerate a due/zero delay
+       ai   r2,>ff00
+       movb r2,@>60ce
+       jeq  GPLTSP
+       b    @GPLTDN
+
+* When there was no pending service—or after completing it—sample VBlank for
+* the next GPL boundary.
+GPLTPOL
+       clr  r1
+       movb @VDPCTL,r1
+       movb r1,@>607b               * VDPST
+       jlt  GPLTPND
+       jmp  GPLTRT
+GPLTPND li  r1,>0100
+       movb r1,@TICKPD
+       movb @VDPSAV,r8               * real hardware may lose a mid-frame R1 write
+       li   r4,1                      * reassert saved R1 during VBlank
+       bl   @VDPREGW                  * use the Tutor BIOS's packed write cadence
+GPLTRT mov  @TICKRT,r11
+       rt
+GPLTSP clr  r1
+       movb @>60fd,r1               * FLAGS source bit
+       andi r1,>0100
+       jne  GPLTVS
+
+* GROM-sourced sound record.
+       mov  @VGADDR,@TICKVG
+       mov  r4,@VGADDR
+       bl   @VGREAD
+       srl  r0,8
+       mov  r0,r5                   * byte count
+       jeq  GPLTGB                  * zero count branches within same memory
+       ci   r5,>00ff
+       jeq  GPLTGS                  * >FF branches and switches memory source
+GPLTGL bl   @VGREAD
+       movb r0,@SNDOUT
+       dec  r5
+       jne  GPLTGL
+       bl   @VGREAD                 * new frame delay
+       mov  @VGSTAT,r1
+       jne  GPLTGE
+       movb r0,@>60ce
+       mov  @VGADDR,@>60cc
+       mov  @TICKVG,@VGADDR
+       mov  r0,r1
+       andi r1,>ff00
+       jeq  GPLTZD
+       b    @GPLTDN
+GPLTZD
+       clr  @>60cc                  * zero delay terminates safely
+       b    @GPLTDN
+GPLTGB bl   @VGREAD                 * branch destination, big endian
+       mov  @VGSTAT,r1
+       jne  GPLTGE
+       mov  r0,r4
+       bl   @VGREAD
+       mov  @VGSTAT,r1
+       jne  GPLTGE
+       srl  r0,8
+       a    r0,r4
+       mov  r4,@>60cc
+       mov  @TICKVG,@VGADDR
+       jmp  GPLTDN
+GPLTGS bl   @VGREAD                 * source-switch branch destination
+       mov  @VGSTAT,r1
+       jne  GPLTGE
+       mov  r0,r4
+       bl   @VGREAD
+       mov  @VGSTAT,r1
+       jne  GPLTGE
+       srl  r0,8
+       a    r0,r4
+       mov  r4,@>60cc
+       clr  r1
+       movb @>60fd,r1
+       ori  r1,>0100                * GROM -> VDP
+       movb r1,@>60fd
+       mov  @TICKVG,@VGADDR
+       jmp  GPLTDN
+GPLTGE mov  @TICKVG,@VGADDR
+       clr  @>60cc
+       clr  @>60ce
+       jmp  GPLTDN
+
+* VRAM-sourced sound record. R4 is the address of its count byte.
+GPLTVS mov  r4,r0
+       bl   @SETAR
+       clr  r5
+       movb @VDPDAT,r5
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r5,8
+       jeq  GPLTVBR                 * zero count branches within VDP
+       ci   r5,>00ff
+       jeq  GPLTVS2                 * >FF branches and switches to GROM
+       a    r5,r4
+       inct r4                      * count byte + data + delay
+       mov  r5,r6
+GPLTVL movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       movb r0,@SNDOUT
+       dec  r6
+       jne  GPLTVL
+       movb @VDPDAT,r0              * new frame delay
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       movb r0,@>60ce
+       mov  r4,@>60cc
+       mov  r0,r1
+       andi r1,>ff00
+       jne  GPLTDN
+GPLTVE clr  @>60cc
+       clr  @>60ce
+       jmp  GPLTDN
+GPLTVBR clr r4                      * read branch destination, big endian
+       movb @VDPDAT,r4
+       nop                           * VDP word-read recovery, byte 1
+       nop                           * VDP word-read recovery, byte 2
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r4
+       mov  r4,@>60cc
+       jmp  GPLTDN
+GPLTVS2 clr r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r4
+       mov  r4,@>60cc
+       clr  r1
+       movb @>60fd,r1
+       andi r1,>fe00                * VDP -> GROM
+       movb r1,@>60fd
+GPLTDN b    @GPLTPOL
+
+* TI automatic sprite motion. MOTION (>837A) is the exact number of active
+* sprites. Zero disables the service. Motion records at VDP >0780 contain
+* signed Y/X sixteenth-pixel deltas followed by Y/X fractional accumulators;
+* sprite attributes begin at VDP >0300. The arithmetic and the special
+* >C1..DF vertical off-screen transition below mirror ROM-4A_A.asm MLOOP.
+GPLMOT mov  r11,@MOTRT
+       clr  r12
+       movb @>607a,r12              * MOTION count
+       jeq  GPLMEX                  * zero means no automatic motion
+       srl  r12,8
+       ci   r12,>001f
+       jh   GPLMEX
+       li   r8,>0780
+GPLMSL mov  r8,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4              * signed delta Y
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r6
+       movb @VDPDAT,r6              * signed delta X
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       sra  r4,4
+       clr  r5
+       movb @VDPDAT,r5              * fractional Y accumulator
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       sra  r5,4
+       a    r4,r5
+       clr  r7
+       movb @VDPDAT,r7              * fractional X accumulator
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       sra  r6,4
+       sra  r7,4
+       a    r6,r7
+
+       mov  r8,r0
+       ai   r0,->0480               * motion record -> sprite attributes
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4              * current Y
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       a    r5,r4
+       ci   r4,>c0ff                * preserve TI's 192/224 edge transition
+       jle  GPLMON
+       ci   r4,>e000
+       jh   GPLMON
+       mov  r5,r5
+       jgt  GPLMYP
+       ai   r4,>c000
+GPLMYP ai   r4,>2000
+GPLMON clr  r6
+       movb @VDPDAT,r6              * current X
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       a    r7,r6
+
+       mov  r8,r0
+       ai   r0,->0480
+       bl   @SETAW
+       movb r4,@VDPDAT              * updated Y
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       inc  @VDPDLY                 * paired SAT write needs a full recovery gap
+       movb r6,@VDPDAT              * updated X
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+
+       mov  r8,r0
+       inct r0                      * write fractional accumulator bytes
+       bl   @SETAW
+       swpb r5
+       srl  r5,4
+       movb r5,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       swpb r7
+       srl  r7,4
+       movb r7,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+
+       ai   r8,4
+       dec  r12
+       jgt  GPLMSL
+GPLMEX mov  @MOTRT,r11
+       rt
+GPLALL bl   @VGREAD
+GPLA01
+       mov  r0,r6
+       clr  r0
+       bl   @SETAW
+       li   r5,>0300
+GPLALP movb r6,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r5
+       jne  GPLALP
+       clr  @>607e                   * TI ALLOOP exits with R7=0 before RESTOR
+       b    @GPLLOP
+* FORMAT maintains a logical 32x24 name-table cursor. Implement all four
+* literal/repeat directions plus horizontal/vertical skips as one batch;
+* special byte >FB ends the outer FORMAT block. Unsupported nested blocks and
+* variable-string forms remain fail-visible until their stack semantics land.
+GPLFOR clr  @GPLFBI
+       clr  r0
+       movb @>6073,r0
+       mov  r0,@GPLFENP
+GPLFRC
+       clr  r0
+       movb @>607e,r0              * YPT
+       srl  r0,8
+       sla  r0,5
+       clr  r1
+       movb @>607f,r1              * XPT
+       srl  r1,8
+       a    r1,r0
+GPLFIS mov  r0,@GPLFAD
+GPLFLP bl   @VGREAD
+GPLFC0 mov  r0,r5
+       srl  r5,8                   * numeric format control byte
+       mov  r5,r7
+       andi r7,>00e0               * format function class
+       mov  r5,r6
+       andi r6,>001f
+       inc  r6                     * encoded count is low five bits + 1
+       ci   r7,>0000
+       jeq  GPLFH
+       ci   r7,>0020
+       jeq  GPLFV
+       ci   r7,>0040
+       jeq  GPLFRH
+       ci   r7,>0060
+       jeq  GPLFRV
+       ci   r7,>0080
+       jeq  GPLFSH
+       ci   r7,>00a0
+       jeq  GPLFSV
+       ci   r7,>00c0
+       jeq  GPLFRP
+       ci   r7,>00e0
+       jeq  GPLFSP
+       b    @GPLFMT
+GPLFH  li   r4,1                   * horizontal literal string
+       jmp  GPLFLL
+GPLFV  li   r4,32                  * vertical literal string
+GPLFLL bl   @VGREAD
+GPLFL1 mov  r0,r8
+       a    @GPLFBI,r8
+       bl   @GPLFPT
+       dec  r6
+       jne  GPLFLL
+       jmp  GPLFLP
+GPLFRH li   r4,1                   * repeat one immediate character across
+       jmp  GPLFR0
+GPLFRV li   r4,32                  * repeat one immediate character down
+GPLFR0 bl   @VGREAD
+GPLFR1 mov  r0,r8
+       a    @GPLFBI,r8
+       mov  r8,@GPLFCH
+GPLFRL mov  @GPLFCH,r8
+       bl   @GPLFPT
+       dec  r6
+       jne  GPLFRL
+       jmp  GPLFLP
+GPLFSH mov  @GPLFAD,r0             * skip columns
+       a    r6,r0
+       jmp  GPLFSW
+GPLFSV sla  r6,5                   * skip rows
+       mov  @GPLFAD,r0
+       a    r6,r0
+GPLFSW ci   r0,>0300
+       jl   GPLFSS
+       ai   r0,->0300              * FORMAT skips normalize across the screen;
+*                                     stock PHM >386 becomes >086.
+GPLFSS mov  r0,@GPLFAD
+       jmp  GPLFLP
+GPLFRP clr  r3                     * FOR/RPTB: push remaining repeat count
+       movb @>6073,r3
+       ci   r3,>fe00
+       jl   GPLFRQ
+       b    @GPLSTK
+GPLFRQ
+       ai   r3,>0200                * word-aligned slot preserves CALL returns
+       movb r3,@>6073
+       mov  r3,r0
+       srl  r0,8
+       ai   r0,>6000
+       sla  r6,8
+       movb r6,*r0
+       jmp  GPLFLP
+GPLFSP ci   r5,>00fb               * >E0..FA: string move; >FB: FEND/LOOP
+       jl   GPLFHM
+       jne  GPLFSX
+       clr  r3
+       movb @>6073,r3
+       c    @GPLFENP,r3
+       jne  GPLFSN
+       b    @GPLFEN                * stack at entry depth: outer FEND
+GPLFSN
+       mov  r3,r0
+       srl  r0,8
+       ai   r0,>6000
+       clr  r4
+       movb *r0,r4
+       ai   r4,>ff00
+       movb r4,*r0
+       bl   @VGREAD                 * LOOP target high byte
+       mov  @VGSTAT,r1
+       jne  GPLFBIE
+       mov  r0,r5
+       bl   @VGREAD                 * LOOP target low byte
+       mov  @VGSTAT,r1
+       jne  GPLFBIE
+       srl  r0,8
+       a    r0,r5
+       mov  r4,r4
+       jne  GPLFBR
+       clr  r3                     * VGREAD uses R3; reload the stack pointer
+       movb @>6073,r3
+       ai   r3,>fe00                * exhausted: pop aligned count slot
+       movb r3,@>6073
+       b    @GPLFLP
+GPLFBR mov  r5,@VGADDR
+       b    @GPLFLP
+GPLFHM bl   @GPLVAD                 * HMOVE count bytes from CPU/VDP source
+       li   r4,1
+GPLFHML ci  r7,1
+       jeq  GPLFHMV
+       movb *r5+,r8
+       jmp  GPLFHMW
+GPLFHMV mov r5,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       inc  r5
+GPLFHMW a   @GPLFBI,r8
+       bl   @GPLFPT
+       dec  r6
+       jne  GPLFHML
+       b    @GPLFLP
+GPLFSX
+       ci   r5,>00fc               * immediate character bias
+       jeq  GPLFBI0
+       ci   r5,>00fd               * character bias from CPU/VDP operand
+       jeq  GPLFBIV
+       ci   r5,>00fe               * immediate YPT
+       jeq  GPLFYI
+       ci   r5,>00ff               * immediate XPT
+       jeq  GPLFXI
+       b    @GPLFMT
+GPLFBI0 bl  @VGREAD
+       mov  @VGSTAT,r1
+       jne  GPLFBIE
+       mov  r0,@GPLFBI
+       b    @GPLFLP
+GPLFBIV bl  @GPLVAD
+       ci   r7,1
+       jeq  GPLFBVV
+       clr  r0
+       movb *r5,r0
+       mov  r0,@GPLFBI
+       b    @GPLFLP
+GPLFBVV mov r5,r0
+       bl   @SETAR
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       mov  r0,@GPLFBI
+       b    @GPLFLP
+GPLFBIE b   @GPLMAP
+GPLFYI bl   @VGREAD
+       mov  @VGSTAT,r1
+       jne  GPLFBIE
+       movb r0,@>607e
+       b    @GPLFRC
+GPLFXI bl   @VGREAD
+       mov  @VGSTAT,r1
+       jne  GPLFBIE
+       movb r0,@>607f
+       b    @GPLFRC
+GPLFEN mov  @GPLFAD,r0             * RESTOR: cursor -> YPT/XPT
+       mov  r0,r1
+       srl  r1,5
+       sla  r1,8
+       movb r1,@>607e
+       andi r0,>001f
+       sla  r0,8
+       movb r0,@>607f
+       b    @GPLLOP
+GPLFPT mov  r11,r10                * write R8 at cursor, advance by R4
+       mov  @GPLFAD,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       mov  @GPLFAD,r0
+       a    r4,r0
+       ci   r0,>0300
+       jl   GPLFPS
+       ci   r0,>0320               * exact ROM-4A FORMAT wrap window
+       jhe  GPLFPS
+       ai   r0,->0300
+GPLFPS mov  r0,@GPLFAD
+       b    *r10
+* MOVE with variable/immediate length, CPU/VDP/register destinations, and
+* GROM/CPU/VDP sources. Opcode bit >08 selects the VDP-register destination
+* that PHM3001 uses to enable 16x16 sprites.
+* GROM indexing uses a TI scratchpad word, as in G@>0000(@>836C).
+GPLMOV mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLMI
+       bl   @GPLVAD                 * encoded word holding variable length
+       ci   r7,1
+       jeq  GPLMLV
+       clr  r6
+       movb *r5,r6
+       clr  r0
+       movb @1(r5),r0
+       srl  r0,8
+       a    r0,r6
+       jmp  GPLMLZ
+GPLMLV mov  r5,r0
+       bl   @SETAR
+       clr  r6
+       movb @VDPDAT,r6
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r6
+GPLMLZ mov r6,r6                    * variable zero encodes a 256-byte block
+       jne  GPLMLD
+       li   r6,>0100
+       jmp  GPLMLD
+GPLMI
+       bl   @VGREAD                 * 16-bit immediate length
+GPLM01
+       mov  r0,r6
+       bl   @VGREAD
+GPLM02
+       srl  r0,8
+       a    r0,r6
+GPLMLD
+       bl   @GPLVAD                 * encoded destination -> R5, type R7
+       mov  r5,r4
+       mov  r7,@GPLMDT
+       mov  @GPLCOD,r1
+       andi r1,>0800                * MOVE destination is VDP register
+       jeq  GPLMDS
+       li   r1,3                    * destination type 3 = VDP register
+       mov  r1,@GPLMDT
+       andi r4,>00ff                * first VDP register number (0..7)
+GPLMDS
+       mov  @GPLCOD,r1
+       andi r1,>0400                * clear means raw GROM source address
+       jne  GPLMNG
+       bl   @VGREAD
+GPLM03
+       mov  r0,r5
+       bl   @VGREAD
+GPLM04
+       srl  r0,8
+       a    r0,r5
+       mov  @GPLCOD,r1
+       andi r1,>0200                * indexed GROM source
+       jeq  GPLMG0
+       bl   @VGREAD
+GPLMGI srl  r0,8
+       ci   r0,>0100
+       jl   GPLMGK
+       b    @GPLVAF
+GPLMGK
+       mov  r0,r3
+       ai   r3,>6000
+       a    *r3,r5
+GPLMG0 mov  @VGADDR,@GPLPC
+       mov  r5,@VGADDR
+       li   r7,2                    * source type 2 = virtual GROM
+       mov  @GPLMDT,r1
+       ci   r1,1                    * contiguous GROM -> VDP MOVE
+       jne  GPLMCL
+       mov  r4,r0
+       bl   @SETAW                  * set once; TMS9918 auto-increments thereafter
+       seto @GPLMDT                 * negative marks active VDP auto-increment
+       jmp  GPLMCL
+GPLMNG bl   @GPLVAD                 * encoded CPU/VDP source -> R5, type R7
+GPLMCL ci   r7,2
+       jeq  GPLMSG
+       ci   r7,1
+       jeq  GPLMSV
+       movb *r5+,r8                 * CPU source
+       jmp  GPLMWR
+GPLMSG bl   @VGREAD
+GPLM05 mov  r0,r8
+       jmp  GPLMWR
+GPLMSV mov  r5,r0
+       bl   @SETAR
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       inc  r5
+GPLMWR mov  @GPLMDT,r1
+       jlt  GPLMDA
+       jeq  GPLMDC
+       ci   r1,3
+       jeq  GPLMDR
+       mov  r4,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       inc  r4
+       jmp  GPLMTE
+GPLMDA movb r8,@VDPDAT
+       inc  @VDPDLY                 * retain required physical VDP recovery
+       inc  r4
+       jmp  GPLMTE
+GPLMDR mov  r4,r0
+       andi r0,>00ff
+       ci   r0,1                    * console always has 16K VRAM
+       jne  GPLMRW
+       ori  r8,>8000                * preserve TI REGDST 16K select behavior
+       movb r8,@VDPSAV              * TI-compatible shadow of VDP register 1
+GPLMRW bl   @VDPREGW                 * exact packed cadence used by Tutor BIOS
+       inc  r4
+       jmp  GPLMTE
+
+* Write a TMS9918 register using the sequence used by the physical Tutor BIOS:
+* keep data and command in one word, write its high byte, SWPB, then write the
+* command byte immediately.  Besides matching the native machine, this avoids
+* leaving a long instruction window between the two control-port bytes.
+* In: R8 high byte = data, R4 low three bits = VDP register.  Clobbers R0,R1.
+VDPREGW
+       mov  r8,r0
+       andi r0,>ff00
+       mov  r4,r1
+       andi r1,>0007
+       ori  r1,>0080
+       soc  r1,r0                    * packed word: >dd8r
+       movb r0,@VDPCTL
+       swpb r0
+       movb r0,@VDPCTL
+       rt
+GPLMDC movb r8,*r4+
+GPLMTE dec  r6
+       jne  GPLMCL
+       ci   r7,2
+       jne  GPLMDN
+       mov  @GPLPC,@VGADDR
+GPLMDN b    @GPLLOP
+* Decode a MOVE CPU/VDP operand into R5. R7=0 CPU, R7=1 VDP.
+GPLVAD mov  r11,r10
+       bl   @VGREAD
+       mov  r0,r8
+       jlt  GPLVAL
+       mov  r8,r5
+       srl  r5,8
+       ai   r5,>6000
+       clr  r7
+       jmp  GPLVCB
+GPLVAL
+       mov  r0,r5
+       andi r5,>0f00
+       bl   @VGREAD
+       srl  r0,8
+       a    r0,r5
+       ci   r5,>0f00               * >xF escape carries a full 16-bit address
+       jl   GPLVAN
+       sla  r5,8
+       bl   @VGREAD
+       srl  r0,8
+       a    r0,r5
+GPLVAN
+       mov  r8,r1
+       andi r1,>4000                * C..F add a scratchpad word index
+       jeq  GPLVNB
+       bl   @VGREAD
+       srl  r0,8
+       mov  r0,r3
+       ai   r3,>6000
+       a    *r3,r5
+GPLVNB mov  r8,r1
+       andi r1,>2000                * A/B/E/F address VDP; others address CPU
+       jeq  GPLVNC
+       li   r7,1
+       mov  r8,r1
+       andi r1,>1000                * B/F indirect through scratchpad word
+       jeq  GPLVAR
+       ci   r5,>0100
+       jhe  GPLVAF
+       mov  r5,r3
+       ai   r3,>6000
+       mov  *r3,r5
+GPLVAR
+       b    *r10
+GPLVNC clr  r7                      * 8/9/C/D address CPU scratchpad space
+       mov  r8,r1
+       andi r1,>1000                * 9/D indirect through scratchpad byte
+       jeq  GPLVAC
+       jmp  GPLVCI
+GPLVAF b    @GPLFMT
+GPLVCI ci   r5,>0100
+       jhe  GPLVAF
+       mov  r5,r3
+       ai   r3,>6000
+       clr  r5
+       movb *r3,r5
+       ci   r3,>607c                * ROM-4A_A MCPU: *STATUS pops GPL DATSTK
+       jne  GPLVCP
+       movb @>6072,r5               * resolve the old top before decrementing
+       li   r1,>0100
+       sb   r1,@>6072
+GPLVCP
+       srl  r5,8
+GPLVAC ci   r5,>0100
+       jhe  GPLVAF
+       ai   r5,>6000
+       clr  r7
+GPLVCB ci   r5,>607d                * CB reads the live YPT/XPT screen cell
+       jne  GPLVRT
+       movb @>607e,r0               * YPT: zero-based Graphics-I row
+       andi r0,>ff00
+       srl  r0,3                    * high-byte YPT -> YPT*32
+       movb @>607f,r1               * XPT: zero-based Graphics-I column
+       andi r1,>ff00
+       srl  r1,8                    * high-byte XPT -> XPT
+       a    r1,r0
+       bl   @SETAR
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       movb r0,*r5                  * mirror the TI console's CHRBUF update
+GPLVRT
+       b    *r10
+* Common CPU scratchpad operand decoder for the startup instruction batch.
+* Supports short direct, long direct, and byte-indirect forms. Returns the
+* mapped Pyuuta SRAM address in R3.
+GPLCAD mov  r11,r9
+       bl   @VGREAD
+GPLCA1 mov  r0,r8
+       jlt  GPLCALG
+       srl  r8,8
+       mov  r8,r3
+       jmp  GPLCAM
+GPLCALG mov  r8,r1
+       andi r1,>f000
+       ci   r1,>8000
+       jeq  GPLCADR
+       ci   r1,>9000
+       jeq  GPLCAIN
+       b    @GPLFMT
+GPLCADR bl   @VGREAD
+GPLCA2 mov  r0,r3
+       srl  r3,8
+       jmp  GPLCAM
+GPLCAIN bl   @VGREAD
+GPLCA3 mov  r0,r3
+       srl  r3,8
+       ai   r3,>6000
+       clr  r1
+       movb *r3,r1
+       srl  r1,8
+       mov  r1,r3
+GPLCAM ci   r3,>0100
+       jl   GPLCAOK
+       b    @GPLFMT
+GPLCAOK ai   r3,>6000
+       b    *r9
+GPLFET bl   @GPLVAD                 * fetch through current GPL CALL frame
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       mov  @VGADDR,@GPLPC          * resume PC inside the callee
+       clr  r3
+       movb @>6073,r3
+       ci   r3,>8000
+       jhe  GPLFE1
+       b    @GPLSTK
+GPLFE1 srl  r3,8
+       ai   r3,>6000
+       mov  r3,r4
+       mov  *r4,@VGADDR             * caller's inline-data pointer
+       bl   @VGREAD
+GPLFE2 mov  r0,r8
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jeq  GPLFE4
+       bl   @VGREAD
+GPLFE3 srl  r0,8
+       a    r0,r8
+GPLFE4 mov  @VGADDR,*r4             * advance saved caller return address
+       mov  @GPLPC,@VGADDR
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLFEW
+       mov  @GPLMDT,r1
+       jne  GPLFEBV
+       movb r8,*r6
+       b    @GPLLOP
+GPLFEBV mov r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLFEW mov  @GPLMDT,r1
+       jne  GPLFEWV
+       movb r8,*r6
+       swpb r8
+       movb r8,@1(r6)
+       b    @GPLLOP
+GPLFEWV mov r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       swpb r8
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLCAS bl   @GPLVAD                 * skip operand*2 bytes in inline CASE table
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLCSW
+       ci   r7,1
+       jeq  GPLCSBV
+       clr  r4
+       movb *r5,r4
+       srl  r4,8
+       jmp  GPLCSX
+GPLCSBV mov r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r4,8
+       jmp  GPLCSX
+GPLCSW ci   r7,1
+       jeq  GPLCSVW
+       clr  r4
+       movb *r5,r4
+       clr  r0
+       movb @1(r5),r0
+       srl  r0,8
+       a    r0,r4
+       jmp  GPLCSX
+GPLCSVW mov r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r4
+GPLCSX sla  r4,1
+       a    r4,@VGADDR
+       li   r1,>2000                * TI CASE exits through RESET: condition clear
+       szcb r1,@>607c               * selected inline BR must see reset condition
+       b    @GPLLOP
+* TI PUSH advances the byte stack pointer at >8372 and stores the operand's
+* low byte in the corresponding GPL scratchpad slot. Hunt the Wumpus uses the
+* direct CPU-byte form here; the remaining DPUSH/VDP forms stay fail-visible.
+GPLPUS bl   @GPLCAD
+       movb @>6072,r6
+       ai   r6,>0100
+       movb r6,@>6072
+       srl  r6,8
+       movb *r3,@>6000(r6)
+       jmp  GPLIZE
+GPLIFZ bl   @GPLVAD                 * CZ/DCZ: compare encoded operand with zero
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLIZW
+       ci   r7,1
+       jeq  GPLIZBV
+       clr  r4
+       movb *r5,r4
+       jmp  GPLIZBS
+GPLIZBV mov  r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+GPLIZBS movb r4,r4
+       stst r1
+       movb r1,@>607c
+GPLIZE
+       b    @GPLLOP
+GPLIZW ci   r7,1
+       jeq  GPLIZWV
+       mov  *r5,r4
+       jmp  GPLIZWS
+GPLIZWV mov  r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+        inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r4
+GPLIZWS mov  r4,r4
+       stst r1
+       movb r1,@>607c
+       b    @GPLLOP
+GPLEQU bl   @GPLVAD                 * D4..D7: compare destination and source
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       mov  @GPLCOD,r1
+       andi r1,>0200
+       jeq  GPLEQV
+       bl   @VGREAD                 * immediate source
+GPLEQI1 clr r4
+       movb r0,r4
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLEQIW
+       sra  r4,8                    * TI GETMAD sign-extends every byte operand
+       jmp  GPLEQD
+GPLEQIW
+       bl   @VGREAD
+GPLEQI2 srl r0,8
+       a    r0,r4
+       jmp  GPLEQD
+GPLEQV bl   @GPLVAD                 * variable source
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLEQVW
+       ci   r7,1
+       jeq  GPLEQVB
+       clr  r4
+       movb *r5,r4
+       sra  r4,8
+       jmp  GPLEQD
+GPLEQVB mov r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       sra  r4,8
+       jmp  GPLEQD
+GPLEQVW ci r7,1
+       jeq  GPLEQVV
+       clr  r4
+       movb *r5,r4
+       clr  r0
+       movb @1(r5),r0
+       srl  r0,8
+       a    r0,r4
+       jmp  GPLEQD
+GPLEQVV mov r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r4
+GPLEQD mov  @GPLCOD,r1              * destination value
+       andi r1,>0100
+       jne  GPLEQDW
+       mov  @GPLMDT,r1
+       jne  GPLEQDB
+       clr  r8
+       movb *r6,r8
+       sra  r8,8
+       jmp  GPLEQC
+GPLEQDB mov r6,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       sra  r8,8
+       jmp  GPLEQC
+GPLEQDW bl  @GPLRDW
+GPLEQC mov  @GPLCOD,r1
+       andi r1,>fc00
+       li   r2,>2000
+       szcb r2,@>607c               * non-CEQ comparisons replace condition only
+       ci   r1,>d800                * CLOG/DCLOG: condition when A AND B is zero
+       jeq  GPLEQL
+       ci   r1,>d400                * CEQ: full comparison status
+       jeq  GPLEQEQ
+       ci   r1,>c400
+       jeq  GPLEQH
+       ci   r1,>c800
+       jeq  GPLEQHE
+       ci   r1,>cc00
+       jeq  GPLEQG
+       c    r8,r4                   * CGE: source algebraic >= destination
+       jlt  GPLEQX
+       jmp  GPLEQS
+GPLEQH c    r8,r4                   * CH: source logical > destination
+       jh   GPLEQS
+       jmp  GPLEQX
+GPLEQHE c   r8,r4                   * CHE: source logical >= destination
+       jhe  GPLEQS
+       jmp  GPLEQX
+GPLEQL inv  r4                      * exact TI IFAND primitive: A AND B
+       szc  r4,r8
+       jeq  GPLEQS
+       jmp  GPLEQX
+GPLEQG c    r8,r4                   * CGT: source algebraic > destination
+       jgt  GPLEQS
+       jmp  GPLEQX
+GPLEQS socb r2,@>607c
+GPLEQX b    @GPLLOP
+GPLEQEQ c   r8,r4
+       stst r1
+       movb r1,@>607c
+       b    @GPLLOP
+GPLRDW mov r11,r10                 * shared CPU/VDP word destination reader
+       mov  @GPLMDT,r1             * preserve return across SETAR's nested BL
+       jne  GPLEQDV
+       clr  r8
+       movb *r6,r8
+       clr  r0
+       movb @1(r6),r0
+       srl  r0,8
+       a    r0,r8
+       b    *r10
+GPLEQDV mov r6,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r8
+       b    *r10
+GPLMUL bl   @GPLVAD                 * A8..AB: MUL/DMUL source,destination
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       mov  @GPLCOD,r1
+       andi r1,>0200                * immediate source when set
+       jeq  GPLMUV
+       bl   @VGREAD
+GPLMUI1 clr  r4
+       movb r0,r4
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLMIW
+       srl  r4,8                   * byte immediate is a scalar, not >xx00
+       jmp  GPLMUS
+GPLMIW
+       bl   @VGREAD
+GPLMUI2 srl  r0,8
+       a    r0,r4
+       jmp  GPLMUS
+GPLMUV bl   @GPLVAD                 * variable source
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLMUVW
+       ci   r7,1
+       jeq  GPLMUVB
+       clr  r4
+       movb *r5,r4
+       srl  r4,8
+       jmp  GPLMUS
+GPLMUVB mov  r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r4,8
+       jmp  GPLMUS
+GPLMUVW ci  r7,1
+       jeq  GPLMUVV
+       clr  r4
+       movb *r5,r4
+       clr  r0
+       movb @1(r5),r0
+       srl  r0,8
+       a    r0,r4
+       jmp  GPLMUS
+GPLMUVV mov  r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r4
+GPLMUS mov  @GPLCOD,r1              * load destination operand
+       andi r1,>0100
+       jne  GPLMUDW
+       mov  @GPLMDT,r1
+       jne  GPLMUDB
+       clr  r8
+       movb *r6,r8
+       srl  r8,8
+       jmp  GPLMUP
+GPLMUDB mov  r6,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r8,8
+       jmp  GPLMUP
+GPLMUDW mov  @GPLMDT,r1
+       jne  GPLMUDV
+       clr  r8
+       movb *r6,r8
+       clr  r0
+       movb @1(r6),r0
+       srl  r0,8
+       a    r0,r8
+       jmp  GPLMUP
+GPLMUDV mov  r6,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r8
+GPLMUP mpy  r4,r8                   * unsigned 8x8->16 or 16x16->32
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLMUWW
+       mov  r9,r10
+       mov  @GPLMDT,r1
+       jne  GPLMUBV
+       movb r10,*r6
+       swpb r10
+       movb r10,@1(r6)
+       b    @GPLLOP
+GPLMUBV mov  r6,r0
+       bl   @SETAW
+       movb r10,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       swpb r10
+       movb r10,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLMUWW mov  r9,r10
+       mov  @GPLMDT,r1
+       jne  GPLMUWV
+       movb r8,*r6
+       swpb r8
+       movb r8,@1(r6)
+       swpb r8
+       movb r10,@2(r6)
+       swpb r10
+       movb r10,@3(r6)
+       b    @GPLLOP
+GPLMUWV mov  r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       swpb r8
+       movb r8,@VDPDAT
+        inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       movb r10,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       swpb r10
+       movb r10,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLDIV bl   @GPLVAD                 * DIV: word dividend -> quotient/remainder bytes
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       bl   @VGREAD                 * immediate byte divisor
+       mov  @VGSTAT,r1
+       jne  GPLDIVF
+       mov  r0,r4
+       srl  r4,8
+       jeq  GPLDIVF                 * fail visibly on divide by zero
+       bl   @GPLRDW
+       mov  r8,r9                   * native DIV consumes a register pair
+       clr  r8
+       div  r4,r8                   * quotient R8, remainder R9
+       sla  r8,8
+       andi r9,>00ff
+       a    r9,r8                   * adjacent quotient/remainder bytes
+       mov  r8,r8
+       stst r1
+       movb r1,@>607c
+       jmp  GPLDWR
+GPLDIVF
+       b    @GPLMAP
+* DDIV immediate word. The destination is a four-byte dividend; the quotient
+* and remainder replace it as two big-endian words, exactly as ROM-4A DIV does.
+GPLDDI bl   @GPLVAD
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       bl   @VGREAD
+       mov  r0,r4
+       bl   @VGREAD
+       srl  r0,8
+       a    r0,r4
+       bl   @GPLRDW
+       mov  r8,r3
+       inct r6
+       bl   @GPLRDW
+       mov  r8,r9
+       dect r6
+       mov  r3,r8
+       clr  @STATUS
+       div  r4,r8
+       jno  GPLDDW
+       li   r1,>0800
+       socb r1,@STATUS
+GPLDDW jmp  GPLMUWW
+GPLDI  bl   @GPLVAD                 * DST immediate word to CPU/VDP
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       bl   @VGREAD
+GPLDI1 mov  r0,r8
+       bl   @VGREAD
+GPLDI2 srl  r0,8
+       a    r0,r8
+       jmp  GPLDWR
+GPLDV  bl   @GPLVAD                 * DST variable word to CPU/VDP
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       bl   @GPLVAD
+       ci   r7,1
+       jeq  GPLDVR
+       clr  r8
+       movb *r5,r8
+       clr  r0
+       movb @1(r5),r0
+       srl  r0,8
+       a    r0,r8
+       jmp  GPLDWR
+GPLDVR mov  r5,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       nop                           * VDP word-read recovery, byte 1
+       nop                           * VDP word-read recovery, byte 2
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r8
+GPLDWR mov  @GPLMDT,r1
+       jne  GPLDWV
+       movb r8,*r6
+       swpb r8
+       movb r8,@1(r6)
+       b    @GPLLOP
+GPLDWV mov  r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       swpb r8
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+* Fast short-direct CPU implementation of ADD variable byte.  Any extended,
+* VDP, or CB operand rewinds the byte stream and enters the complete handler.
+GPLAFD bl   @VGREAD                 * destination operand
+       mov  r0,r8
+       jlt  GPLAF1
+       srl  r8,8
+       ci   r8,>007d
+       jeq  GPLAF1
+       ai   r8,>6000
+       mov  r8,r6
+       bl   @VGREAD                 * source operand
+       mov  r0,r5
+       jlt  GPLAF2
+       srl  r5,8
+       ci   r5,>007d
+       jeq  GPLAF2
+       ai   r5,>6000
+       clr  r4
+       movb *r5,r4
+       clr  r8
+       movb *r6,r8
+       ab   r4,r8
+       stst r1
+       movb r1,@STATUS
+       movb r8,*r6
+       b    @GPLLOP
+GPLAF2 dec  @VGADDR                 * restore source, then destination
+       dec  @VGCLOG
+       dec  @VGCPTR
+GPLAF1 dec  @VGADDR
+       dec  @VGCLOG
+       dec  @VGCPTR
+       jmp  GPLARI
+
+GPLARI bl   @GPLVAD                 * ADD/SUB immediate byte, CPU or VDP
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       mov  @GPLCOD,r1
+       andi r1,>0200
+       jne  GPLARIM
+       bl   @GPLVAD                 * variable source
+       ci   r7,1
+       jeq  GPLARSV
+       clr  r4
+       movb *r5,r4
+       jmp  GPLAR2
+GPLARSV mov r5,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       jmp  GPLAR2
+GPLARIM
+       bl   @VGREAD
+GPLAR1 mov  r0,r4
+GPLAR2
+       mov  @GPLMDT,r1
+       jne  GPLARV
+       clr  r8
+       movb *r6,r8
+       jmp  GPLARC
+GPLARV mov  r6,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+GPLARC mov  @GPLCOD,r1
+       andi r1,>0400
+       jne  GPLARS
+       ab   r4,r8
+       jmp  GPLARW
+GPLARS sb   r4,r8
+GPLARW stst r1
+       movb r1,@>607c
+       mov  @GPLMDT,r1
+       jne  GPLARWV
+       movb r8,*r6
+       b    @GPLLOP
+GPLARWV mov r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+
+* Fast short-direct CPU implementation of SRC immediate byte.  The fallback
+* retains the full VDP/extended/CB behavior of GPLSRI.
+GPLSFD bl   @VGREAD                 * destination operand
+       mov  r0,r6
+       jlt  GPLSFF
+       srl  r6,8
+       ci   r6,>007d
+       jeq  GPLSFF
+       ai   r6,>6000
+       bl   @VGREAD                 * immediate rotate count
+       mov  r0,r4
+       srl  r4,8
+       clr  r8
+       movb *r6,r8
+       srl  r8,8
+       andi r4,>0007
+       jeq  GPLSFS
+       mov  r8,r1
+       sla  r1,8
+       soc  r1,r8
+       mov  r4,r0
+       src  r8,0
+       andi r8,>00ff
+GPLSFS mov  r8,r8
+       stst r1
+       movb r1,@STATUS
+       sla  r8,8
+       movb r8,*r6
+       b    @GPLLOP
+GPLSFF dec  @VGADDR
+       dec  @VGCLOG
+       dec  @VGCPTR
+       jmp  GPLSRI
+
+GPLSRI bl   @GPLVAD                 * SRC/DSRC immediate, CPU or VDP
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       mov  @GPLCOD,r1
+       ci   r1,>e800
+       jeq  GPLSRV
+       bl   @VGREAD
+GPLSR1 mov  r0,r4
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jeq  GPLSRB
+       bl   @VGREAD                 * word form has a two-byte count operand
+GPLSR2 srl  r0,8
+       a    r0,r4
+       jmp  GPLSRD
+GPLSRV bl   @GPLCAD                 * Wumpus variable count: direct CPU byte
+       clr  r4
+       movb *r3,r4
+GPLSRB srl  r4,8
+GPLSRD mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLSRDW
+       mov  @GPLMDT,r1
+       jne  GPLSRBV
+       clr  r8
+       movb *r6,r8
+       srl  r8,8
+       jmp  GPLSRBC
+GPLSRBV mov r6,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r8,8
+GPLSRBC mov  @GPLCOD,r1
+       ci   r1,>de00
+       jeq  GPLSAB
+       ci   r1,>e200
+       jeq  GPLSLB
+       ci   r1,>e600
+       jeq  GPLRLB
+       andi r4,>0007                * duplicate byte before 8-bit rotate
+       jeq  GPLSRS
+       mov  r8,r1
+       sla  r1,8
+       soc  r1,r8
+       mov  r4,r0
+       src  r8,0
+       andi r8,>00ff
+       jmp  GPLSRS
+GPLSAB sla  r8,8                    * sign-extend byte before arithmetic shift
+       sra  r8,8
+       mov  r4,r0
+       sra  r8,0
+       andi r8,>00ff
+       jmp  GPLSRS
+GPLRLB mov  r4,r0
+       srl  r8,0
+       andi r8,>00ff
+       jmp  GPLSRS
+GPLSLB mov  r4,r0
+       sla  r8,0
+       andi r8,>00ff
+       jmp  GPLSRS
+GPLSRDW mov @GPLMDT,r1
+       jne  GPLSRWV
+       mov  *r6,r8
+       jmp  GPLSRWC
+GPLSRWV mov r6,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r8
+GPLSRWC mov  @GPLCOD,r1
+       ci   r1,>df00
+       jeq  GPLSAW
+       ci   r1,>e300
+       jeq  GPLSLW
+       ci   r1,>e700                * DSRL immediate word
+       jeq  GPLRLW
+       jmp  GPLSRWR
+GPLSLW
+       mov  r4,r0
+       sla  r8,0
+       jmp  GPLSRS
+GPLRLW mov  r4,r0
+       srl  r8,0
+       jmp  GPLSRS
+GPLSRWR
+       andi r4,>000f
+       jeq  GPLSRS
+       mov  r4,r0
+       src  r8,0
+       jmp  GPLSRS
+GPLSAW mov  r4,r0
+       sra  r8,0
+GPLSRS mov  r8,r8
+       stst r1
+       movb r1,@>607c
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLSRWW
+       sla  r8,8
+       mov  @GPLMDT,r1
+       jne  GPLSRBW
+       movb r8,*r6
+       b    @GPLLOP
+GPLSRBW mov r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLSRWW mov @GPLMDT,r1
+       jne  GPLSRVW
+       movb r8,*r6
+       swpb r8
+       movb r8,@1(r6)
+       b    @GPLLOP
+GPLSRVW mov r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       swpb r8
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLDAI bl   @GPLVAD                 * DADD/DSUB immediate word, CPU or VDP
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       bl   @VGREAD
+GPLDA1 mov  r0,r5
+       bl   @VGREAD
+GPLDA2 srl  r0,8
+       a    r0,r5
+       bl   @GPLRDW
+GPLDAX
+       mov  @GPLCOD,r1
+       sla  r1,6                    * opcode bit >04 selects DSUB
+       jnc  GPLDAP
+       neg  r5                       * DSUB is DADD of the negated source
+GPLDAP
+       a    r5,r8
+       stst r1
+       movb r1,@>607c
+       b    @GPLDWR
+GPLUNA bl   @GPLVAD
+       mov  r5,r3
+       mov  r7,@GPLMDT
+       mov  @GPLCOD,r5
+       mov  r5,r1
+       andi r1,>0100                * odd opcode means word operation
+       jne  GPLUNW
+       clr  r4
+       ci   r7,1
+       jeq  GPLUBV
+       movb *r3,r4
+       jmp  GPLUBO
+GPLUBV mov  r3,r0
+       bl   @SETAR
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+GPLUBO
+       mov  @GPLCOD,r1
+       andi r1,>f800                * ABS..DCLR use the sign unary family
+       ci   r1,>8000
+       jeq  GPLUBG
+       andi r5,>0600
+       ci   r5,>0000                * INC
+       jeq  GPLUB1
+       ci   r5,>0200                * DEC
+       jeq  GPLUBM
+       ci   r5,>0400                * INCT
+       jeq  GPLUB2
+       ai   r4,>fe00                * DECT
+       jmp  GPLUBS
+GPLUB1 ai   r4,>0100
+       jmp  GPLUBS
+GPLUBM ai   r4,>ff00
+       jmp  GPLUBS
+GPLUB2 ai   r4,>0200
+       jmp  GPLUBS
+GPLUBG andi r5,>0600
+       ci   r5,>0000                * ABS
+       jeq  GPLUBA
+       ci   r5,>0200                * NEG
+       jeq  GPLUBN
+       ci   r5,>0400                * INV
+       jeq  GPLUBI
+       clr  r4                      * CLR does not alter GPL STATUS
+       jmp  GPLUBP                  * bypass native-ST publication
+GPLUBA abs  r4
+       jmp  GPLUBS
+GPLUBN neg  r4
+       jmp  GPLUBS
+GPLUBI inv  r4
+GPLUBS stst r1
+       movb r1,@>607c
+GPLUBP
+       mov  @GPLMDT,r1
+       jne  GPLUBW
+       movb r4,*r3
+       b    @GPLLOP
+GPLUBW mov  r3,r0
+       bl   @SETAW
+       movb r4,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLUNW ci   r7,1
+       jeq  GPLUWV
+       clr  r4
+       movb *r3,r4
+       clr  r0
+       movb @1(r3),r0
+       srl  r0,8
+       a    r0,r4
+       jmp  GPLUWO
+GPLUWV mov  r3,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       clr  r0
+       movb @VDPDAT,r0
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       srl  r0,8
+       a    r0,r4
+GPLUWO mov  @GPLCOD,r1
+       andi r1,>f800                * ABS..DCLR use the sign unary family
+       ci   r1,>8000
+       jeq  GPLUWG
+       andi r5,>0600
+       ci   r5,>0000
+       jeq  GPLUW1
+       ci   r5,>0200
+       jeq  GPLUWM
+       ci   r5,>0400
+       jeq  GPLUW2
+       dect r4
+       jmp  GPLUWS
+GPLUW1 inc  r4
+       jmp  GPLUWS
+GPLUWM dec  r4
+       jmp  GPLUWS
+GPLUW2 inct r4
+       jmp  GPLUWS
+GPLUWG andi r5,>0600
+       ci   r5,>0000                * DABS
+       jeq  GPLUWA
+       ci   r5,>0200                * DNEG
+       jeq  GPLUWN
+       ci   r5,>0400                * DINV
+       jeq  GPLUWI
+       clr  r4                      * DCLR does not alter GPL STATUS
+       jmp  GPLUWP                  * bypass native-ST publication
+GPLUWA abs  r4
+       jmp  GPLUWS
+GPLUWN neg  r4
+       jmp  GPLUWS
+GPLUWI inv  r4
+GPLUWS stst r1
+       movb r1,@>607c
+GPLUWP
+       mov  @GPLMDT,r1
+       jne  GPLUWW
+       movb r4,*r3
+       swpb r4
+       movb r4,@1(r3)
+       b    @GPLLOP
+GPLUWW mov  r3,r0
+       bl   @SETAW
+       movb r4,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       swpb r4
+       movb r4,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+
+* Fast path for the overwhelmingly common short-direct CPU-byte INC/DEC.
+* Extended/VDP operands and CB (>837D) rewind the virtual-GROM reader and use
+* the complete decoder above, preserving all addressing modes.
+GPLUFD bl   @VGREAD
+       mov  r0,r8
+       jlt  GPLUFR
+       srl  r8,8
+       ci   r8,>007d                * CB is a live name-table pseudo-variable
+       jeq  GPLUFR
+       ai   r8,>6000
+       clr  r4
+       movb *r8,r4
+       mov  @GPLCOD,r1
+       ci   r1,>9000
+       jne  GPLUFM
+       ai   r4,>0100
+       jmp  GPLUFS
+GPLUFM ai   r4,>ff00
+GPLUFS stst r1
+       movb r1,@STATUS
+       movb r4,*r8
+       b    @GPLLOP
+GPLUFR dec  @VGADDR                 * restore the operand for GPLVAD
+       dec  @VGCLOG
+       dec  @VGCPTR
+       b    @GPLUNA
+* AND/OR/XOR byte or word, variable or immediate, with CPU or VDP operands.
+* The first encoded operand is the destination retained by the original TI
+* interpreter. Byte values remain high-byte aligned; the same native logical
+* operations therefore publish the correct GPL L/A/E status for both widths.
+GPLLOG bl   @GPLVAD
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       mov  @GPLCOD,r1
+       andi r1,>0200
+       jne  GPLLGI
+       bl   @GPLVAD                 * variable source
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLLGSW
+       ci   r7,1
+       jeq  GPLLGSV
+       clr  r2
+       movb *r5,r2
+       jmp  GPLLGD
+GPLLGSV mov r5,r0
+       bl   @SETAR
+       clr  r2
+       movb @VDPDAT,r2
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       jmp  GPLLGD
+GPLLGSW
+       bl   @GPLRSW
+       jmp  GPLLGD
+GPLLGI
+       bl   @VGREAD
+GPLLG1 mov  r0,r4                  * VGREAD clobbers R1/R2/R3
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jeq  GPLLGIB
+       bl   @VGREAD
+       srl  r0,8
+       a    r0,r4
+GPLLGIB
+       mov  r4,r2
+GPLLGD
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLLGDW
+       mov  @GPLMDT,r1
+       jne  GPLLGV
+       clr  r4
+       movb *r6,r4
+       jmp  GPLLGC
+GPLLGV mov  r6,r0
+       bl   @SETAR
+       clr  r4
+       movb @VDPDAT,r4
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       jmp  GPLLGC
+GPLLGDW
+       bl   @GPLRDW
+       mov  r8,r4
+GPLLGC mov  @GPLCOD,r1
+       ci   r1,>c000                * EX preserves the virtual status byte
+       jeq  GPLEXC
+       andi r1,>0c00
+       ci   r1,>0000                * AND
+       jne  GPLLGN
+       inv  r2
+       szc  r2,r4
+       jmp  GPLLGW
+GPLLGN ci   r1,>0400                * OR
+       jne  GPLLGX
+       soc  r2,r4
+       jmp  GPLLGW
+GPLLGX xor  r2,r4                   * XOR
+GPLLGW
+       stst r1
+       movb r1,@>607c
+GPLLGWX
+       mov  @GPLCOD,r1
+       andi r1,>0100
+       jne  GPLLGWW
+       mov  @GPLMDT,r1
+       jne  GPLLGWV
+       movb r4,*r6
+       b    @GPLLOP
+GPLLGWV mov r6,r0
+       bl   @SETAW
+       movb r4,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLLGWW
+       mov  r4,r8
+       b    @GPLDWR
+* EX swaps the already-read source R2 with destination R4.  Write the source
+* to the original destination here, then reuse GPLLGWX to write the saved
+* destination to the original source.  The original TI ROM's EXCH path does
+* not pass through FILLST, so do not alter the GPL status byte at >837C.
+GPLEXC mov  @GPLMDT,r1
+       jeq  GPLEXDC
+       mov  r6,r0
+       bl   @SETAW
+       movb r2,@VDPDAT
+       inc  @VDPDLY
+       jmp  GPLEXSC
+GPLEXDC movb r2,*r6
+GPLEXSC mov  r5,r6
+       mov  r7,@GPLMDT
+       jmp  GPLLGWX
+* Fast short-direct CPU implementation of ST variable byte.  Special or
+* extended operands rewind into the complete two-operand decoder.
+GPLSVFD bl  @VGREAD                 * destination operand
+       mov  r0,r6
+       jlt  GPLSVF1
+       srl  r6,8
+       ci   r6,>007d
+       jeq  GPLSVF1
+       ai   r6,>6000
+       bl   @VGREAD                 * source operand
+       mov  r0,r5
+       jlt  GPLSVF2
+       srl  r5,8
+       ci   r5,>007d
+       jeq  GPLSVF2
+       ai   r5,>6000
+       clr  r8
+       movb *r5,r8
+       movb r8,*r6
+       b    @GPLLOP
+GPLSVF2 dec @VGADDR
+       dec  @VGCLOG
+       dec  @VGCPTR
+GPLSVF1 dec @VGADDR
+       dec  @VGCLOG
+       dec  @VGCPTR
+       jmp  GPLSTV
+
+GPLSTV bl   @GPLVAD                 * ST variable byte, CPU/VDP source and dest
+       mov  r5,r6                   * bytecode stores destination before source
+       mov  r7,@GPLMDT
+       bl   @GPLVAD                 * second operand is the source
+       ci   r7,1
+       jeq  GPLSVRV
+       clr  r8
+       movb *r5,r8
+       jmp  GPLSVW
+GPLSVRV mov r5,r0
+       bl   @SETAR
+       clr  r8
+       movb @VDPDAT,r8
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+GPLSVW mov  @GPLMDT,r1
+       jne  GPLSVWV
+       ci   r6,>607d                * TI CB: current byte at YPT/XPT on screen
+       jeq  GPLSCBW
+GPLSVCM movb r8,*r6
+       b    @GPLLOP
+GPLSVWV mov r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLIO  bl   @GPLCAD                 * I/O >01,@ptr: VDP sound-list source
+       mov  r3,r6
+       bl   @VGREAD
+GPLIO1 srl  r0,8
+       ci   r0,>0000
+       jeq  GPLIOG
+       ci   r0,>0001
+       jeq  GPLIOS
+       li   r0,>7500
+       b    @UNSUP
+GPLIOS mov  *r6,@>60cc               * VDP list begins on the next VBlank
+       li   r0,>0100
+       movb r0,@>60ce               * TI ISR contract: initialize delay to one
+       clr  r1
+       movb @>60fd,r1               * FLAGS bit 0: sound source is VDP
+       ori  r1,>0100
+       movb r1,@>60fd
+       b    @GPLLOP
+GPLIOG mov  *r6,@>60cc               * GROM list begins on the next VBlank
+       li   r0,>0100
+       movb r0,@>60ce
+       clr  r1
+       movb @>60fd,r1               * FLAGS bit 0 clear: GROM source
+       andi r1,>fe00
+       movb r1,@>60fd
+       b    @GPLLOP
+GPLST  bl   @GPLVAD                 * ST immediate byte to CPU/VDP destination
+       mov  r5,r6
+       mov  r7,@GPLMDT
+       bl   @VGREAD
+GPLS01 mov  @GPLMDT,r1
+       jne  GPLSVD
+       ci   r6,>607d                * TI CB is a screen pseudo-variable
+       jeq  GPLSCBW
+GPLS0CM movb r0,*r6
+       b    @GPLLOP
+GPLSVD mov  r0,r8
+       mov  r6,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+
+* GPL scratchpad CB (>837D, mapped to >607D) is not ordinary RAM.  A byte
+* store writes the current Graphics-I name-table cell selected by YPT/XPT and
+* also mirrors the value in CB.  PHM3001's opening random-square animation and
+* several later text effects depend on this console-interpreter side effect.
+* Entry: R8 (STV) or R0 (ST immediate) contains the byte in its high half.
+GPLSCBW mov  @GPLCOD,r1
+       ci   r1,>bc00                * variable ST opcode
+       jeq  GPLCBV
+       mov  r0,r8
+GPLCBV movb r8,@>607d
+       movb @>607e,r0               * YPT: zero-based row
+       andi r0,>ff00
+       srl  r0,3                    * high-byte YPT -> YPT*32
+       movb @>607f,r1               * XPT: zero-based column
+       andi r1,>ff00
+       srl  r1,8                    * high-byte XPT -> XPT
+       a    r1,r0
+       bl   @SETAW
+       movb r8,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       b    @GPLLOP
+GPLSTK li   r0,>7d00
+       b    @UNSUP
+GPLFMT li   r0,>7f00
+       b    @UNSUP
+
+* TI-99/4A KSCAN keeps KEYCOD available while a key is held, but sets STATUS's
+* condition bit only when the physical key position/modifier combination is
+* new. Modes 3..5 select and remember the default mode used by mode 0; modes
+* 1 and 2 select the matching Tutor controller, translate its axes through
+* the retained TI GROM0 table, and then scan the corresponding keyboard unit.
+* Like the TI ROM, a unit-1/unit-2 press also updates mode 0's held-key token,
+* so changing scan mode while a key is down cannot report a second new press.
+* Scan all eight Tutor/Pyuuta lines through the user's replaceable PC-style
+* layout. MOD selects TI FCTN and MON selects TI CTRL.
+* Out: R0 high byte = key code (or >FF), R1=>2000 only for a new press.
+KEYGET mov  r11,r10
+       clr  r7
+       movb @>6074,r7              * requested TI KEYBRD mode
+       srl  r7,8
+       ci   r7,>0003
+       jl   KEYGMD
+       ci   r7,>0006
+       jl   KEYGMV
+KEYGNA seto r0                     * TI-99/4A modes are only 0..5
+       clr  r1
+       b    *r10
+KEYGMV
+       mov  r7,r0                  * 3..5 set default 0..2, then clear KEYBRD
+       ai   r0,->0003
+       swpb r0
+       movb r0,@>60c6              * TI >83C6 default-mode byte
+       movb r0,@KEYDEF             * preserve it outside cartridge workspace
+       clr  r0
+       movb r0,@>6074
+       jmp  KEYGDM
+KEYGMD mov  r7,r7
+       jne  KEYGDM                 * units 1 and 2 remain explicit
+       clr  r7
+       movb @KEYDEF,r7              * mode 0 recalls the private 3..5 default
+       srl  r7,8
+       ai   r7,>0003
+KEYGDM mov  r7,r9
+       clr  r6                     * non-player modes never inherit fire state
+       ci   r7,>0003
+       jhe  KEYGLA
+       sla  r7,4
+       ai   r7,>ec30               * mode 1=>EC40, mode 2=>EC50
+       mov  r7,r12
+       stcr r6,8                   * 2 fires,D,L,U,R; released=0/pressed=1
+       mov  r6,r4
+       srl  r4,12                  * asserted-high D,L,U,R index
+       ai   r4,CONG0+>12bf         * map to TI raw axis-table byte offset
+       clr  r5
+       movb *r4,r5
+       srl  r5,8
+       ai   r5,CONG0+>16e0
+       mov  *r5,@>6076             * exact TI GROM0 JOYY/JOYX pair
+KEYGLA mov  r7,r1                   * preserve mode*16 for cold row filtering
+       li   r8,KEYLAST              * mode 0 always uses the shared token
+       ci   r9,>0003                * explicit units 1/2 retain private tokens
+       jhe  KEYGLB
+       mov  r9,r0
+       sla  r0,1
+       a    r0,r8
+KEYGLB
+       mov  r6,r4
+* Tutor SL and keyboard O share LINE4 bit 2; Tutor SR and keyboard P share
+* LINE4 bit 3.  Treating both contacts as the TI's single fire button made the
+* physical P key fire Parsec's laser before its mode-1 keyboard scan could
+* return TI unit code >0B (pause/time warp).  Use SL as the one TI fire input;
+* SR remains the unavoidable P-key electrical alias on this matrix.
+       andi r4,>0400               * Tutor SL is the single TI fire button
+       jeq  KEYGKB                 * released=0; pressed=1 on Tutor inputs
+       li   r3,>0030               * private synthetic KEYMAP/debounce slot
+       clr  r6                     * fire has no keyboard modifier bits
+       jmp  KEYGFD
+KEYGKB
+       andi r6,>f000               * axes must not leak in as Tutor row keys
+       jne  KEYGNR
+       li   r12,>ec60               * retain modifiers from LINE6
+       stcr r6,8
+       li   r12,>ec00
+       clr  r3                      * linear physical position 0..63
+       li   r2,8
+KEYGLN clr  r0
+       stcr r0,8
+* Tutor controller contacts are electrically shared with keyboard rows EC40
+* and EC50.  A TI cartridge such as The Attack scans mode 0 first and only
+* scans controller mode 1 when mode 0 reports no key.  Once a cartridge has
+* explicitly polled a controller unit, hide that unit's six unmodified
+* controller contacts from subsequent mode-0 keyboard scans; otherwise a
+* direction is mistaken for O/P/L/etc. and the joystick scan is never reached.
+* Modified chords remain visible so global FCTN keys, especially FCTN-=, keep
+* their TI-99/4A meaning.  The cold helper occupies a verified empty GROM0
+* data gap so the fixed 16 KiB ESE core does not grow.
+       bl   @JOYMSK
+       ci   r12,>ec60
+       jne  KEYGMS
+       andi r0,>9000                * keep Enter/Space; hide modifiers
+KEYGMS mov  r0,r5
+       jne  KEYGBS
+       ai   r3,8                    * empty row: skip eight individual bit tests
+       jmp  KEYGNX
+KEYGBS
+       li   r7,8
+       li   r4,>0100                * STCR bit0..7 appear as >0100..>8000
+KEYGBT coc  r4,r5
+       jeq  KEYGFD
+       sla  r4,1
+       inc  r3
+       dec  r7
+       jne  KEYGBT
+KEYGNX
+       ai   r12,>0010
+       dec  r2
+       jne  KEYGLN
+KEYGNR
+       clr  *r8                     * release arms the selected KSCAN unit
+* Keep the shared mode-0 token until mode 0 itself observes release.
+* Clearing it from an intervening neutral player-unit scan made a held
+* FCTN chord appear new again when a cartridge returned to mode 0.
+       seto r0
+       clr  r1
+       b    *r10
+* KEYMAP slot >30 is deliberately shared with synthetic joystick FIRE.  The
+* synthetic path arrives with R4 holding Tutor SL (>0400), whereas
+* the physical PAUSE contact arrives as LINE6 bit 0 with R4=>0100.  PAUSE has
+* no TI-99/4A KSCAN equivalent, so reject only that physical case.
+KEYGFD ci   r3,>0030
+       jne  KEYGFC
+       ci   r4,>0100
+       jeq  KEYGNR
+KEYGFC mov  r3,r5
+       inc  r5                      * zero remains the no-key token
+       mov  r6,r7
+       andi r7,>4c00                * Shift, MON/CTRL and MOD/FCTN
+       soc  r7,r5
+       c    r5,*r8
+       jeq  KEYGHL
+       mov  r5,*r8
+       ci   r9,>0003
+       jhe  KEYGNEW
+       mov  r5,@KEYLAST             * unit 1/2 press debounces mode 0 too
+KEYGNEW
+       li   r1,>2000
+       jmp  KEYGTR
+KEYGHL clr  r1                      * held key: code valid, no new condition
+KEYGTR li   r2,KEYMAP
+       a    r3,r2
+       clr  r0
+       movb *r2,r0                 * TI GROM index+1, or >80|direct code
+       jeq  KEYGNO
+* TI C3AA also records a new mode-0 key in the debounce slot for the
+* corresponding split-keyboard unit.  Derive that unit from the TI matrix
+* index stored in KEYMAP (not from the Tutor physical position), preserving
+* the console's alternating four-key unit assignment.  Without this step a
+* cartridge that scans mode 0 and mode 1 while one key is held sees two new
+* events; Hunt the Wumpus then advances through two rooms for one keypress.
+       mov  r1,r4
+       jeq  KEYGXM                 * held key: cross-unit slot already armed
+       ci   r9,>0003
+       jl   KEYGXM                 * explicit unit already stored above
+       mov  r0,r4
+       andi r4,>8000
+       jne  KEYGXM                 * direct arrows/control keys have no unit
+       mov  r0,r4
+       srl  r4,8
+       dec  r4                     * KEYMAP stores TI matrix index plus one
+       ai   r4,->0008
+       jlt  KEYGXM                 * first eight TI positions are unsplit
+       andi r4,>0004
+       jne  KEYGX2
+       mov  r5,@KEYLAST+2          * unit 1
+       jmp  KEYGXM
+KEYGX2 mov  r5,@KEYLAST+4          * unit 2
+KEYGXM
+       ci   r9,>0003               * explicit modes 1/2 use the split table
+       jl   KEYGTU
+       mov  r6,r7
+       andi r7,>4000                * MOD -> TI FCTN
+       jne  KEYGTF
+       mov  r6,r7
+       andi r7,>0800                * MON -> TI CTRL
+       jne  KEYGTC
+       mov  r6,r7
+       andi r7,>0400                * Shift -> modified-Tutor shifted table
+       jne  KEYGTS
+       jmp  KEYGBA
+KEYGTF mov  r0,r4
+       andi r4,>8000
+       jne  KEYGDR                 * direct control keys remain themselves
+       li   r2,CONG0+>1760         * exact TI-99/4A standard FCTN table
+       bl   @KEYIDX
+       jmp  KEYGVR
+KEYGTC mov  r0,r4
+       andi r4,>8000
+       jne  KEYGDC
+       li   r2,CONG0+>1700
+       bl   @KEYIDX
+KEYGDC
+       li   r7,>8000                * TI CTRL codes are base bytes with bit 7 set
+       jmp  KEYGOK
+KEYGTS li   r2,KEYSHFT
+KEYGTL a    r3,r2
+       clr  r0
+       movb *r2,r0
+       jne  KEYGOK
+KEYGNO li   r0,>ff00                * unsupported modifier combination
+       clr  r1
+       jmp  KEYGRT
+KEYGTU mov  r0,r0
+       jlt  KEYGTD                 * synthetic fire/cursors are direct
+* Parsec deliberately checks P in TI keyboard unit 2 after scanning movement
+* in unit 1. Tutor P shares controller-1 SR, but the shim uses SL as the TI's
+* sole fire button, so the contact is safe to expose. Reject it from unit 1;
+* unit 2 then translates its TI logical position through the retained table.
+       ci   r3,>0023               * Tutor LINE4 bit 3 = physical P / SR
+       jne  KEYGUX
+       dec  r9                     * unit 1=>0 (reject), unit 2=>1 (accept)
+       jeq  KEYGNO
+KEYGUX
+       li   r2,CONG0+>17c0         * TI unit-1/unit-2 half-keyboard table
+       bl   @KEYIDX
+       jmp  KEYGVR
+KEYGTD ci   r3,>0030               * preserve Fire/cursor choice in ST
+       b    @JOYUAR                * cold tail-return to KEYGET's caller
+KEYGVR ci   r0,>ff00
+       jeq  KEYGNO
+       jmp  KEYGRT
+KEYGBA mov  r0,r4
+       andi r4,>8000
+       jne  KEYGDR
+       li   r2,CONG0+>1700
+       bl   @KEYIDX
+       ci   r0,>6100               * TI-99/4A alpha lock: a..z -> A..Z
+       jl   KEYGVR
+       ci   r0,>7a00
+       jh   KEYGVR
+       ai   r0,->2000
+       jmp  KEYGVR
+KEYGDR andi r0,>7f00               * unpack direct Enter/Space/arrow code
+KEYGOK soc  r7,r0
+KEYGRT b    *r10
+
+KEYSCN li   r12,>ec00
+       clr  r6
+       li   r5,8
+KEYSLP clr  r0
+       stcr r0,8
+       socb r0,r6
+       ai   r12,>0010
+       dec  r5
+       jne  KEYSLP
+       mov  r6,r0
+       rt
+
+* The TI console tests QUIT in its frame interrupt, independently of a
+* cartridge's KSCAN loop.  On the user's PC-style Tutor keyboard '=' is the
+* third top-row key after 0 and '-' (native '^' position), at LINE5 bit 2.
+* MOD+0 must remain distinct; only MOD plus this physical '=' position is the
+* TI-99/4A FCTN-= chord.
+KEYQUT li   r12,>ec60
+       clr  r0
+       stcr r0,8                    * sample all LINE6 modifiers together
+       andi r0,>4000                * MOD / TI FCTN (ignore Shift state)
+       jeq  KEYQRT
+       li   r12,>ec50
+       clr  r0
+       stcr r0,8
+       andi r0,>0400                * LINE5 bit 2: physical '=' key
+       jne  KEYQGO
+KEYQRT rt
+KEYQGO b    @START
+
+* Return the first numeric key 1..8 in R0, or zero.  Numbers occupy the first
+* two bits of LINE0..LINE3 (7/8 share LINE3 with 9); retaining the line avoids
+* aliases such as Q/A/Shift that occurred when all eight lines were ORed.
+KEYNUM mov  r11,r10
+       li   r12,>ec00
+       li   r1,1
+       li   r2,4
+KEYNLS clr  r0
+       stcr r0,8
+       mov  r0,r3
+       andi r3,>0100
+       jne  KEYNGT
+       inc  r1
+       mov  r0,r3
+       andi r3,>0200
+       jne  KEYNGT
+       inc  r1
+       ai   r12,>0010
+       dec  r2
+       jne  KEYNLS
+       clr  r0
+       b    *r10
+KEYNGT mov  r1,r0
+       b    *r10
+
+MENUSC mov  r11,r13
+       clr  r0
+       bl   @SETAW
+       li   r1,>2000
+       li   r2,>0300
+MENCLR movb r1,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  MENCLR
+       clr  r0
+       bl   @PUTBAR
+       li   r0,>008c
+       bl   @PUTLOG
+       li   r0,>00e8               * row 7, centered compact system title
+       li   r1,TITLE1
+       bl   @PUTSTR
+       li   r0,>0128
+       li   r1,MNSEL
+       bl   @PUTSTR
+       li   r4,CARTTB
+       mov  @CARTCT,r5
+       jeq  MENPRM
+       li   r12,>0020              * four to six programs use consecutive rows
+       ci   r5,3
+       jh   MENSPC
+       li   r12,>0040              * one to three programs get a blank TI-style row
+MENSPC
+       li   r6,1
+       li   r7,>0166
+MENITM mov  r7,r0
+       bl   @SETAW
+       mov  r6,r1
+       sla  r1,8
+       ai   r1,>3000                * menu numbers 1..6 as ASCII high bytes
+       movb r1,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       li   r1,FORRAW
+       li   r2,5
+MENFOR movb *r1+,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  MENFOR
+       mov  *r4+,r0                 * skip entry; selection uses the same table
+       mov  *r4+,r0
+       bl   @VGSET
+       mov  *r4+,r8
+MENNAM bl   @VGREAD
+       movb r0,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r8
+       jne  MENNAM
+       a    r12,r7                  * adaptive TI-style program-row spacing
+       inc  r6
+       dec  r5
+       jne  MENITM
+MENPRM
+       li   r0,>02a0
+       bl   @PUTBAR
+       bl   @SNDTST                * TI-style feedback when selection is ready
+       li   r0,>0285               * publish readiness only after tone is muted
+       li   r1,MNPRESS
+       bl   @PUTSTR
+       b    *r13
+
+* R0 is the first name-table cell of a three-row TI-style color bar.
+PUTBAR mov  r11,r10
+       bl   @SETAW
+       li   r3,3
+PUTBRR li   r1,>6000
+       li   r2,16
+PUTBRL movb r1,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       movb r1,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       ai   r1,>0800
+       dec  r2
+       jne  PUTBRL
+       dec  r3
+       jne  PUTBRR
+       b    *r10
+
+* R0 is the first name-table cell of an eight-column, two-row TOMY wordmark.
+* The generated patterns keep the upper tiles at >E0..>E7 and lower tiles at
+* >E8..>EF, so both rows can be emitted without a lookup table.
+PUTLOG mov  r11,r10
+       mov  r0,r8
+       li   r1,>e000
+       li   r3,2
+PUTLGR bl   @SETAW
+       li   r2,8
+PUTLGC movb r1,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       ai   r1,>0100
+       dec  r2
+       jne  PUTLGC
+       dec  r3
+       jeq  PUTLGX
+       mov  r8,r0
+       ai   r0,32
+       jmp  PUTLGR
+PUTLGX b    *r10
+
+* Exact TI XML >12 conversion from the radix-100 FAC to a rounded signed
+* 16-bit integer in FAC.  FDVSR receives >03 on overflow as in console ROM.
+CFI    mov  @FAC,r4
+       jeq  CFISI1
+       clr  r0
+       li   r2,FAC+1
+       clr  r3
+       abs  @FAC
+       clr  r5
+       movb @FAC,r5
+       ci   r5,>3f00
+       jlt  CFIRI
+       jeq  CFI03
+       ci   r5,>4100
+       jlt  CFI02
+       jeq  CFI01
+       ci   r5,>4200
+       jh   CFI08
+       movb *r2+,@R0LSB
+       mpy  @DEC100,r0
+       mov  r1,r0
+CFI01  movb *r2+,@R3LSB
+       a    r3,r0
+       mpy  @DEC100,r0
+       mov  r0,r0
+       jne  CFI08
+       mov  r1,r0
+       jlt  CFI08
+CFI02  movb *r2+,@R3LSB
+       a    r3,r0
+CFI03  cb   *r2+,@CF50
+       jlt  CFI06
+       jgt  CFI05
+       mov  r4,r4
+       jgt  CFI05
+CFI04  movb *r2+,r3
+       jne  CFI05
+       ci   r2,FAC+8
+       jl   CFI04
+       jmp  CFI06
+CFI05  inc  r0
+CFI06  ci   r0,>8000
+       jl   CFIRSI
+       jh   CFI08
+       mov  r4,r4
+       jlt  CFIRS2
+CFI08  movb @CF50+1,@FDVSR
+       rt
+CFIRSI inv  r4
+       jlt  CFIRI
+CFIRS2 neg  r0
+CFIRI  mov  r0,@FAC
+CFISI1 rt
+DEC100 data 100
+CF50   byte >32,>03
+       even
+
+* ---------------------------------------------------------------------------
+* VDP primitives and compact fault handling
+* ---------------------------------------------------------------------------
+
+SETAW  mov  r0,r9
+       swpb r9
+       movb r9,@VDPCTL
+       mov  r0,r9
+       andi r9,>3f00
+       ori  r9,>4000
+       movb r9,@VDPCTL
+       rt
+
+SETAR  mov  r0,r9
+       swpb r9
+       movb r9,@VDPCTL
+       mov  r0,r9
+       andi r9,>3f00
+       movb r9,@VDPCTL
+       inc  @VDPDLY                 * wait for TMS9918 read-ahead VRAM request
+       rt
+
+* R0 = VRAM address; R1 = length-prefixed byte string.
+PUTSTR mov  r11,r14
+       bl   @SETAW
+       clr  r2
+       movb *r1+,r2
+       srl  r2,8
+PUTSLP movb *r1+,@VDPDAT
+       inc  @VDPDLY                 * authentic Pyuuta VDP recovery cadence
+       dec  r2
+       jne  PUTSLP
+       b    *r14
+
+FAULT
+       jmp  FAULT                  * compact stable failure loop
+
+* Unsupported compatibility calls will branch here with an assigned code.
+UNSUP  equ  FAULT
+
+* ---------------------------------------------------------------------------
+* Data.  The verified console GROM0 image supplies both original services and
+* the native launcher's font/color/logo subsets in place.
+* ---------------------------------------------------------------------------
+
+VDPREG data >0080,>a081,>f082,>0e83
+       data >f984,>8685,>f886,>f787
+
+TITLE1 byte 15
+       text 'TOMY TI-99 V3.0'
+CARTPR byte 28
+       text 'READY-PRESS ANY KEY TO BEGIN'
+CREDIT byte 22
+       text '2026 GITHUB.COM/HEXBUS'
+MNSEL  byte 8
+       text 'PROGRAMS'
+MNPRESS byte 12
+       text 'PRESS NUMBER'
+FORRAW text ' FOR '
+       even
+
+LOGPAT bcopy "../build/tutor-tomy-logo-rle.bin"
+CONG0  bcopy "../build/ti-console-grom0-shim.bin"
+JOYMSK equ CONG0+>12d0
+JOYUAR equ CONG0+>1302
+FONT   equ CONG0+>04b4
+COLTAB equ CONG0+>0459
+TILOGO equ CONG0+>0950
+
+* TTBI fixed-core footer. Service 1 advances frame/TIME/sound/quit state and
+* performs Tutor-to-TI KSCAN.  Its public entry remains a normal BL target for
+* existing clients, but the work itself runs through BLWP in the shim's private
+* workspace.  The stock TI SCAN routine likewise runs after LWPI GPLWS; doing
+* this work in a module's live workspace corrupts native gameplay registers.
+* KEYCOD/STATUS and JOYY/JOYX are published in mapped GPL scratchpad exactly as
+* the console service does.
+*
+* Service 2 is the BLWP context vector at >3FF0.  Native clients invoke it with
+* BLWP, not BL, so GPLTCK cannot alter their workspace.  The vector address is
+* also published at >3FFA.
+       aorg >3fd4
+TTKSN  blwp @TTKCV
+       rt
+TTKCV  data WRKSP,TTKCR
+TTKCR  bl   @GPLTCK
+       bl   @KEYGET
+       movb r0,@>6075
+       movb r1,@>607c
+       rtwp
+
+TTTCV  data WRKSP,TTTCR
+TTTCR  bl   @GPLTCK
+       rtwp
+
+       aorg >3ffa
+TTBTK  data TTTCV                   * service 2: BLWP frame context vector
+       aorg >3ffc
+TTBIV  byte >01,>02                 * ABI major 1, two fixed service vectors
+TTBIS  data TTKSN                   * service 1: KSCAN plus frame tick
+
+* The assembler's -R padding completes the 16 KiB core after CONG0 while
+* preserving all 6 KiB of the original console GROM image.

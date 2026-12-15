@@ -93,22 +93,27 @@ experimental mixed-module design does this by:
 - replacing direct TI hardware and console calls with Tutor service calls;
 - binding the module to stable ESE service vectors through `TTBI`/`TTEX`.
 
-Tombstone City is the first working proof of this GPL/native method. Parsec is
-being used as the next stress test. Its source rebuilds byte-for-byte to the
-stock cartridge ROM, and the Tutor experiment removes speech while retaining
-the PSG music and native game engine. That Parsec image is still under
-development and is not part of RC6.
+Tombstone City was the first working proof of this GPL/native method. Parsec was
+the stress test. Its source rebuilds byte-for-byte to the stock cartridge ROM,
+and the Tutor version removes speech while keeping the PSG music and native
+game engine. It now runs on a physical Tutor at TI speed.
 
 ## What has been demonstrated
 
-The current RC6 hardware candidate has physically exercised:
+On a physical Tutor with the current ESE image:
+
+- **PHM3112 Parsec**, through the first set of levels and half of the second.
+
+On a physical Tutor with the earlier RC6 image, and in emulation with the
+current one:
 
 - **PHM3001 Demonstration** through its full loop and menu paths, with some
   timing differences still being studied;
 - **PHM3023 Hunt the Wumpus** with working gameplay and joystick, although
   repeat remains sensitive;
 - **PHM3032 Blasto** with working gameplay, joystick, and fire;
-- **PHM3052 Tombstone City** as an experimental mixed GPL/native module.
+- **PHM3052 Tombstone City** as an experimental mixed GPL/native module. The
+  current ESE needs its rebuilt image.
 
 PHM3031 The Attack remains a diagnostic case and is not qualified. Broader
 automated testing has found many more pure-GROM modules that boot, but a

@@ -5,16 +5,39 @@
 
 ## Release baseline
 
-RC6 is the current preserved hardware candidate. It is a useful engineering
-baseline, not a production-qualified release.
+The current matched set is dated 2026-12-15 and replaces RC6. It is a useful
+engineering baseline, not a production-qualified release.
 
-| Module | Current physical status |
-| --- | --- |
-| PHM3001 Demonstration | Full demonstration loop and menu paths work; timing differences from a TI-99/4A remain under study |
-| PHM3023 Hunt the Wumpus | Gameplay and joystick work; joystick/key repeat can advance twice on a short input |
-| PHM3032 Blasto | Gameplay, joystick, and fire work well in current testing |
-| PHM3052 Tombstone City | Experimental matched GPL/native port launches and gameplay works; not an all-GPL TI image |
-| PHM3031 The Attack | Still lacks correct Player 1 joystick behavior on physical hardware; not qualified |
+- ESE W27C512 SHA-256: `02C9AF16DD55337511884436A0174E79273AF8E3CAD813E2DE61B85871430B04`
+
+| Module | With the current ESE | Physical status |
+| --- | --- | --- |
+| PHM3112 Parsec (no speech) | Emulator and physical Tutor | Full first set of levels and half of the second played at TI speed; later levels untested |
+| PHM3001 Demonstration | Emulator | Full loop and menu paths worked with RC6; timing differences from a TI-99/4A remain under study |
+| PHM3023 Hunt the Wumpus | Emulator | Gameplay and joystick worked with RC6; a short input could advance twice |
+| PHM3032 Blasto | Emulator | Gameplay, joystick, and fire worked well with RC6 |
+| PHM3052 Tombstone City | Emulator, rebuilt image only | Gameplay worked with the RC6 pair; the rebuilt pair is not yet tested |
+| PHM3031 The Attack | Emulator | Ignored the Player 1 joystick with RC6; not retested, not qualified |
+
+### Compatibility with RC6 images
+
+- Pure-GROM module images are unchanged and work with either ESE.
+- **The RC6 Tombstone City image does not start with the current ESE.** It calls
+  a service address that has moved. Use the rebuilt image.
+- The rebuilt Tombstone City and Parsec images require the current ESE.
+
+### Changes since RC6
+
+- A module can register a routine that the ESE calls once per video frame, as
+  the TI console does through its user interrupt hook.
+- Core services run in a private workspace and no longer disturb the registers
+  of the native code that calls them.
+- Native modules always receive a return link and can return to GPL.
+- Tutor SL is the only fire button. SR shares a matrix contact with the P key.
+- The program menu waits for a settled key release before starting a module.
+- KSCAN replaces the GPL status byte as the TI does, and the GPL `CLR` and
+  `DCLR` instructions leave it alone.
+- Several VDP recovery intervals were adjusted.
 
 Automated smoke testing has entered many additional one-to-four-GROM modules,
 but it proves only bounded interpreter/service progress. It does not prove all

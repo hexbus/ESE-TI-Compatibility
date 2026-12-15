@@ -30,6 +30,7 @@ ESE Game Adapter                     Tanam ROM/RAM cartridge
 - [Hardware and memory map](docs/HARDWARE-AND-MEMORY.md)
 - [Converting and running GROM modules](docs/USING-GROM-MODULES.md)
 - [Current compatibility status and limits](docs/STATUS.md)
+- [Lessons learned](docs/LESSONS-LEARNED.md)
 
 ## Current hardware arrangement
 
@@ -43,21 +44,49 @@ not combine an experimental native-module image with an older ESE core.
 
 ## Demonstrated modules
 
-The RC6 hardware candidate has exercised PHM3001 Demonstration, PHM3023 Hunt
-the Wumpus, PHM3032 Blasto, and an experimental GPL/native PHM3052 Tombstone
-City port. The documents describe the remaining timing and input limitations.
-PHM3031 The Attack is still a diagnostic case and is not qualified.
+The current matched set is dated 2026-12-15. PHM3112 Parsec, without speech,
+has been played on a physical Tutor with it, at TI speed. PHM3001
+Demonstration, PHM3023 Hunt the Wumpus, PHM3032 Blasto, PHM3052 Tombstone City,
+and PHM3031 The Attack run with the same ESE image in emulation. Their physical
+results come from the earlier RC6 image. See
+[current status](docs/STATUS.md) for details and limits.
 
 ## Repository scope
 
-This public directory intentionally contains documentation only. TI cartridge
-ROM/GROM images are not included. Before publishing a larger source archive,
-remove proprietary cartridge binaries unless their redistribution is
-authorized.
+This repository contains the documentation and the source of the 16 KiB ESE
+compatibility core. It contains no TI or Tomy ROM or GROM images, no cartridge
+images, and no ready-to-program EPROM files. The native Tombstone City and
+Parsec ports are not included because they derive from commercial game code.
 
-The engineering project and its release archives contain the assembler,
-conversion tools, manifests, emulator tests, recovered-source notes, and the
-complete chronological worklog.
+Some arithmetic routines in the core closely follow the TI console ROM. The
+software license does not cover them; see [LICENSE.md](LICENSE.md).
+
+The larger engineering project holds the module converters, emulator tests,
+and the complete chronological worklog.
+
+## Building the ESE core
+
+You need Python 3, the [xdt99](https://github.com/endlos99/xdt99) `xas99`
+assembler, and your own dump of the TI-99/4A console GROMs
+(`994agrom.bin`, SHA-256
+`fc7768cce3803c6f74b20b26c1ca029aa752c049fd82fcb9c9c17abbb5d126ce`).
+The core embeds console GROM 0 from that file, so do not redistribute the
+built image.
+
+```powershell
+.\build-ese.ps1 -Grom 994agrom.bin -Xas99 ..\xdt99\xas99.py
+```
+
+The result is `build\ese-core-16k.bin`, SHA-256
+`55c10918c9b9ffe2b415610ebf8b094702e236742627519bfacf0a6e977220cb`. These are
+the first 16 KiB of the tested W27C512 image. The next 16 KiB are blank (`>FF`),
+and the last 32 KiB hold the original Japanese BIOS, which is not supplied here.
+
+| Path | Contents |
+| --- | --- |
+| `src/shim_post.a99` | Boot, menu, GPL interpreter, console services, input, video, sound |
+| `src/joystick_row_mask.a99` | Controller and keyboard row separation helper |
+| `tools/` | GROM 0 preparation, logo builder, image verification |
 
 ## License and attribution
 

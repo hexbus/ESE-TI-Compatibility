@@ -85,8 +85,8 @@ and must not access TI-only hardware addresses.
 The experimental mixed-module path keeps the GPL front end and places
 relocated native code in unused Tanam ROM. `TTBI` vectors expose stable ESE
 services, while a `TTEX` descriptor identifies the optional module extension.
-Tombstone City proves the approach. Parsec is the next stress test and is not
-yet a hardware release.
+Tombstone City proved the approach. Parsec, without speech, now runs on a
+physical Tutor at TI speed.
 
 Important rules learned from these ports are:
 
@@ -95,4 +95,7 @@ Important rules learned from these ports are:
 - relocate pointers stored in data, not only visible instruction operands;
 - preserve code layout where short branches and copied loops depend on it;
 - keep private native workspaces out of the emulated TI scratchpad;
-- trace PC, WP, R11, parameters, and bus addresses at service boundaries.
+- trace PC, WP, R11, parameters, and bus addresses at service boundaries;
+- check every reachable instruction for addresses that were not relocated;
+- initialize all VRAM a module displays, because the Tutor does not clear it as
+  the TI console does.

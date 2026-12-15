@@ -139,12 +139,11 @@ otherwise unused Tanam high ROM and bind it to fixed ESE services.
 - Native code calls core services through vectors rather than build-dependent
   addresses.
 
-Tombstone City proves this mixed GPL/native path. Parsec is the next, more
-demanding case because its native engine performs inline-parameter VDP calls,
-keeps long-lived return links in R11, and originally uses speech hardware.
-See the [module extension ABI](module-service-extension-abi.md). The Parsec
-work remains an engineering experiment and is not part of this public
-baseline.
+Tombstone City proved this mixed GPL/native path. Parsec was the more demanding
+case because its native engine performs inline-parameter VDP calls, keeps
+long-lived return links in R11, and relies on a per-frame console hook. Without
+speech, it now runs on a physical Tutor. See the
+[module extension ABI](module-service-extension-abi.md).
 
 ## Responsibility boundaries
 
@@ -186,6 +185,16 @@ debugging notes:
 6. **Trace service entry and exit state.** Final screen corruption can be far
    removed from the bad call. Record PC, WP, R11, inline parameters, and bus
    addresses at the compatibility boundary.
+7. **Audit every reachable operand.** Follow the stock code from its entry
+   points and compare each operand with the relocated image. This found six
+   Parsec instructions that still held TI addresses, some of them hidden in
+   `DATA` words.
+8. **Initialize displayed VRAM.** The TI console clears VRAM at power-up and
+   the Tutor does not. Parsec's explosion has no sprite terminator and showed
+   whatever was left in memory. Test with randomized VRAM as well as SRAM.
+9. **Test with wait states.** Emulators that run external memory at full speed
+   overstate native code speed. One wait state per external access reproduced
+   the speed seen on a physical Tutor; this has not been measured on the bus.
 
 These constraints are important for Parsec and for future compiled modules
 such as TI CPU-ROM games, console GROM translations, and optimized GPL blocks.

@@ -43,6 +43,10 @@ necessary rights. They do **not** grant rights to third-party material,
 including:
 
 - Texas Instruments or Tomy ROM, GROM, cartridge, cassette, or disk images;
+- the radix-100 floating-point and conversion routines in `src/shim_post.a99`
+  (`SCOMP`, `FADD`, `FMULT`, `FDIV`, rounding, overflow, and `CFI`), and one short
+  GPL `MOVE` sequence, which closely follow the TI-99/4A console ROM and in
+  places match it exactly;
 - third-party source listings, manuals, schematics, photographs, artwork, or
   diagnostic software;
 - product names, trademarks, and logos owned by Texas Instruments, Tomy, or

@@ -1,0 +1,10 @@
+/build/
+__pycache__/
+
+# ROM images and programmer files must not be published
+*.bin
+*.rom
+*.rpk
+*.g
+*.G
+*.zip

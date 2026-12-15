@@ -42,6 +42,8 @@ The original console ROM routine at CPU `>02B2` is the primary oracle:
 - `KEYBRD`/player mode `1` selects joystick 1 and keyboard unit 1.
 - Mode `2` selects joystick 2 and keyboard unit 2.
 - The five hardware inputs are fire plus four directions.
+- On the Tutor, only SL is read as fire. SR shares a matrix contact with the P
+  key, which Parsec uses for Pause.
 - Fire first uses TI internal matrix indices `>29` for player 1 and `>25` for
   player 2. The original GROM0 unit table maps both to final `KEYCOD >12`.
 - Directions update GPL workspace bytes `JOYY` at `>8376` and `JOYX` at

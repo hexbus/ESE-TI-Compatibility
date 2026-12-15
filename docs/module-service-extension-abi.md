@@ -7,14 +7,16 @@
 
 `TTBI 1.0` and `TTEX 1` are implemented as the first relocatable mixed-module
 proof. PHM3052 Tombstone City has exercised the matched ESE/module pair in
-both emulator and physical Tutor testing. RC6 preserves that hardware-tested
-candidate, while the extension interface remains experimental. Ordinary
+both emulator and physical Tutor testing, and PHM3112 Parsec runs on a physical
+Tutor with the current core. The extension interface remains experimental.
+This page describes the current core. Service 2 changed after RC6; see
+[Change since RC6](#change-since-rc6). Ordinary
 pure-GROM images do not require a `TTEX` descriptor.
 
 The fixed 16 KiB ESE core ends with this six-byte service table/footer:
 
 ```text
-CPU >3FFA   word        service 2 entry address, big endian
+CPU >3FFA   word        service 2 BLWP vector address, big endian
 CPU >3FFC   01 02       TTBI major version 1, two service vectors
 CPU >3FFE   word        service 1 entry address, big endian
 ```
@@ -28,21 +30,51 @@ vector rather than a build-dependent label:
        BL   *R1
 ```
 
-It returns the TI `KEYCOD` value in the high byte of R0 and updates the mapped
-GPL `JOYY`/`JOYX` state. The Tombstone transformer additionally copies R0 to
-the game's mapped `KEY` byte. Service 1 is deliberately small; it proves the
-binding mechanism without pretending that the larger semantic registry is
+It publishes the TI `KEYCOD` value at `>6075` and the GPL status byte at
+`>607C`, and updates the mapped `JOYY`/`JOYX` state. The work runs in the core's
+private workspace, so the caller's registers are preserved apart from R11. Read
+the key from `>6075`, not from R0. Service 1 is deliberately small; it proves
+the binding mechanism without pretending that the larger semantic registry is
 finished.
 
 Service 2, vectored through `>3FFA`, advances frame/TIME/sound/quit state
 without scanning the keyboard. Tombstone calls it at the five source points
 where the TI version used `LIMI 2` so the VDP interrupt could advance the
-timer and sound. Generated callers preserve native R11 around this BL; failing
-to do so replaces the caller's return link and resumes bulk VDP helpers at the
-wrong instruction. Native busy waits must not let several 60 Hz intervals pass
-before making this call: Tombstone's long `KILTIM` call sites are divided into
+timer and sound. The word at `>3FFA` is the address of a two-word `BLWP`
+vector, currently `>3FF0`. It is not a `BL` target:
+
+```asm
+       MOV  @>3FFA,R1
+       BLWP *R1
+```
+
+`BLWP` leaves the caller's workspace, including R11, intact. Native busy waits
+must not let several 60 Hz intervals pass before making this call: Tombstone's long `KILTIM` call sites are divided into
 sub-frame chunks so VDP status, `TIME`, and the PSG list are serviced between
 chunks instead of coalescing multiple elapsed frames into one tick.
+
+### Change since RC6
+
+In RC6, service 2 was a `BL` target at `>3FE0` that returned through R11. It is
+now a `BLWP` context vector. The footer still reads `01 02`, so a module cannot
+detect the difference from the version bytes. An RC6 native module must be
+rebuilt, and a rebuilt module must not be used with an RC6 core. Future
+incompatible changes should raise the major version.
+
+## Per-frame module hook
+
+A TI-99/4A module can install a routine that the console calls on every video
+interrupt, including while GPL is running. Parsec moves its sprites this way.
+The core provides the equivalent:
+
+1. Store a `BLWP` vector at `>C000` in high SRAM: a workspace address, then the
+   routine address. Keep both outside `>6000->60FF`, which is cleared at every
+   GPL entry.
+2. Set the byte at `>F006` to a nonzero value such as `>01`.
+3. The core then calls the routine once for each frame it services, in place of
+   its own GPL sprite motion. The routine ends with `RTWP`.
+
+Clear the byte at `>F006` to restore ordinary GPL sprite motion.
 
 ## Purpose
 
@@ -92,9 +124,10 @@ pure-GROM cartridge reads `>FFFF`, increments to zero, and falls through to
 the ordinary visible unsupported-service fault instead of branching through
 erased ROM.
 
-This first entry is non-returning: Tombstone transfers from GPL into its
-native game body. General returning XML services need a later call gate with
-an explicit save/restore contract.
+The core enters with `BL *R1`, so R11 always holds a return link. Tombstone
+never uses it: it transfers permanently into its native game body. Parsec saves
+R11, runs its native body, restores R11, and returns to the GPL instruction
+after `XML >70`.
 
 ## Future full discovery rule
 

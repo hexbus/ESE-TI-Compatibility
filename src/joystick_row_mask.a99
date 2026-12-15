@@ -1,0 +1,48 @@
+* SPDX-FileCopyrightText: 2026 hexbus
+* SPDX-License-Identifier: Apache-2.0
+* Cold Tutor controller/keyboard helpers embedded in the verified empty TI
+* GROM0 >12D0->130F gap. Entry points preserve every register except R7.
+*
+* R9 < 3: explicit TI player scan. Remember that a cartridge has begun using
+* controller modes. Keep the selected unit's shared row visible, but mask the
+* other controller's row so Player 1 can never leak into a Player 2 scan or
+* vice versa. The mask retains bit 3 because Tutor P shares controller-1 SR;
+* KEYGET rejects that contact from unit 1 and accepts it in unit 2, matching
+* Parsec's published scan order. SR is otherwise unused because Tutor SL is
+* the emulated TI fire button. R9 >= 3:
+* mode-0/default keyboard scan. Once armed, mask both shared rows' six
+* controller contacts while retaining their two keyboard-only bits.
+* R1 carries mode*16 from KEYGET across the physical-row loop.
+
+       aorg >0000
+JOYMSK ci   r9,>0003
+       jhe  JOYMKB
+       mov  r1,r7
+       xor  r12,r7                  * selected/opposite shared rows differ by >0010
+       movb r1,@>f061               * any explicit unit arms mode-0 masking
+       ci   r7,>0010
+       jne  JOYMRT
+       jmp  JOYMMK
+* Mode 0 sees the two shared rows as ordinary keys. Once a cartridge has used
+* a player unit, retain only their two keyboard-only contacts so joystick
+* directions/fire cannot starve its following explicit controller scan.
+JOYMKB mov  r6,r6                   * modified/LINE6 keys remain keyboard input
+       jne  JOYMRT
+       movb @>f061,r7
+       jeq  JOYMRT
+       ci   r12,>ec40
+       jl   JOYMRT
+       ci   r12,>ec50
+       jh   JOYMRT
+JOYMMK andi r0,>0b00               * keyboard-only bits plus safe P/SR alias
+JOYMRT b    *r11
+
+* KEYMAP direct entries have bit 7 set. Synthetic SL Fire contains >12;
+* cursor entries use direct codes 8/11/10/9. Player-unit scans require the
+* compact TI codes 0/5/2/3 instead. The four-byte table reuses KEYMAP's final
+* otherwise-unused bytes at fixed core address >005C.
+JOYUAR jeq  JOYUAF                 * caller compared R3 with synthetic Fire
+       movb @>0024(r3),r0           * KEYMAP+>3C - physical LINE7 base >38
+       b    *r10
+JOYUAF andi r0,>7f00
+       b    *r10

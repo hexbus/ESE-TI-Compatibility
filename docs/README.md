@@ -18,6 +18,8 @@ unqualified experimental binaries.
 3. [How the compatibility system works](HOW-IT-WORKS.md) — shorter overview.
 4. [Current status and limits](STATUS.md) — hardware-tested baseline and
    unsupported facilities.
+5. [Lessons learned](LESSONS-LEARNED.md) — faults met while porting each
+   module, what caused them, and how to catch them earlier.
 
 ## ESE and Tanam hardware
 
